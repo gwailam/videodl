@@ -188,7 +188,6 @@
   }
   .notice.error { display: block; background: rgba(229,72,77,.09); background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--danger); }
   .notice.warn { display: block; background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
-  .notice.debug { white-space: pre-wrap; }
 
   /* 支持平台 logo(输入框上方) */
   .hints { display: flex; gap: 12px; margin: 0 2px 14px; flex-wrap: wrap; }
@@ -210,8 +209,23 @@
 
   /* 小屏布局收紧 */
   @media (max-width: 520px) {
-    .wrap { border-radius: 16px; padding: 20px 16px 16px; }
-    header { margin-bottom: 16px; }
+    body { padding: max(12px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom)); }
+    .wrap { margin: 8px auto 0; border-radius: 16px; padding: 18px 16px 16px; }
+    .logo { width: 34px; height: 34px; border-radius: 10px; }
+    .logo svg { width: 34px; height: 34px; }
+    header { gap: 8px; margin-bottom: 14px; }
+    header h1 { font-size: 18px; }
+    .header-sub { font-size: 11px; }
+    .searchbar { gap: 6px; padding: 5px; }
+    .searchbar input { padding: 10px; }
+    .btn-parse { padding: 0 18px; }
+    .underbar { margin: 8px 2px 0; }
+    .hints {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px 8px; align-items: center;
+    }
+    .hints .pf { justify-self: start; }
+    .hints .pf-name { white-space: nowrap; }
     .opts { flex-direction: column; }
     .result { padding: 12px; }
     .result-head { gap: 10px; }
@@ -623,7 +637,7 @@
     if (d.error) {
       current = null;
       var warn = /Cookie|SESSDATA|图集|直播|开发中|不是.*视频|不支持/.test(d.error);
-      showNotice(warn ? "warn" : "error debug", esc(d.error));
+      showNotice(warn ? "warn" : "error", esc(d.error));
       return;
     }
     if (!d.isVideo) {
