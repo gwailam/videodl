@@ -43,13 +43,24 @@ def _extract_page_url(text):
     if m:
         try:
             resp, final_url = http_get(m.group(0), timeout=TIMEOUT, ua=UA_MOBILE)
+            html = resp.read().decode("utf-8", "replace")
+            status = resp.status
             resp.close()
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise ValueError("小红书短链请求失败:%s" % e)
         target = _find_note_url(final_url)
         if target:
             return target
-        raise ValueError("短链跳转后未找到笔记页,请确认链接有效")
+        markers = []
+        for name, present in (
+                ("笔记页", bool(DIRECT_LINK_RE.search(final_url))),
+                ("redirectPath", "redirectPath" in final_url),
+                ("__INITIAL_STATE__", "__INITIAL_STATE__" in html),
+                ("noteData", "noteData" in html)):
+            markers.append("%s=%s" % (name, "有" if present else "无"))
+        raise ValueError(
+            "短链跳转后未找到笔记页。诊断: HTTP=%s 页面=%d字节 最终地址=%s 标记=%s"
+            % (status, len(html), final_url[:300], " ".join(markers)))
     m = DIRECT_LINK_RE.search(text)
     if m:
         return m.group(0)
