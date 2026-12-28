@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """小红书平台模块。
 
-链接形态:xhslink.com/o/<code> 短链或 xiaohongshu.com/discovery/item/<id>。
+链接形态:xhslink.com/o/<code> 短链或 xiaohongshu.com/rednote.com 的 discovery/item/<id>。
 解析链路:短链(移动 UA)→ 笔记页 → __INITIAL_STATE__ → 视频流 MP4。
 """
 
@@ -22,11 +22,12 @@ NAME = "小红书"
 SHORT_LINK_RE = re.compile(
     r"https?://xhslink\.com/[A-Za-z0-9_\-]+/[A-Za-z0-9_\-]+/?")
 DIRECT_LINK_RE = re.compile(
-    r"https?://(?:www\.|m\.)?xiaohongshu\.com/(?:discovery/item|explore)/[0-9a-f]+(?:\?[^\s<>\"']*)?")
+    r"https?://(?:www\.|m\.)?(?:xiaohongshu\.com|rednote\.com)/(?:discovery/item|explore)/[0-9a-f]+(?:\?[^\s<>\"']*)?")
 INITIAL_STATE_RE = re.compile(
     r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*;?\s*</script>", re.S)
 
-_DETECT_RE = re.compile(r"xhslink\.com/|xiaohongshu\.com/(?:discovery/item|explore)/")
+_DETECT_RE = re.compile(
+    r"xhslink\.com/|(?:xiaohongshu|rednote)\.com/(?:discovery/item|explore)/")
 
 
 def detect(text):
@@ -34,7 +35,8 @@ def detect(text):
 
 
 def _normalize_text(text):
-    return re.sub(r"\\+(?=://)", "", text or "")
+    # 分享口令和页面里的 URL 可能带转义反斜杠,如 https\://www\.rednote.com。
+    return re.sub(r"\\+(?=[^\\])", "", text or "")
 
 
 def _extract_page_url(text):
@@ -48,6 +50,7 @@ def _extract_page_url(text):
             resp.close()
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise ValueError("小红书短链请求失败:%s" % e)
+        final_url = _normalize_text(final_url)
         target = _find_note_url(final_url)
         if target:
             return target
@@ -69,9 +72,10 @@ def _extract_page_url(text):
 
 def _find_note_url(url):
     """在跳转 URL 或登录页 redirectPath 中找出真实笔记地址。"""
+    url = _normalize_text(url)
     m = DIRECT_LINK_RE.search(url or "")
     if m:
-        return m.group(0)
+        return _normalize_text(m.group(0))
     try:
         query = urllib.parse.urlparse(url or "").query
         redirect_path = urllib.parse.parse_qs(query).get("redirectPath", [""])[0]
@@ -81,7 +85,7 @@ def _find_note_url(url):
         return ""
     m = DIRECT_LINK_RE.search(redirect_path)
     if m:
-        return m.group(0)
+        return _normalize_text(m.group(0))
     # redirectPath 可能被多次 URL 编码,逐层解码后再次匹配。
     decoded = redirect_path
     for _ in range(3):
@@ -91,7 +95,7 @@ def _find_note_url(url):
         decoded = next_decoded
         m = DIRECT_LINK_RE.search(decoded)
         if m:
-            return m.group(0)
+            return _normalize_text(m.group(0))
     return ""
 
 
@@ -195,6 +199,7 @@ def _video_streams(note_data):
 
 def parse(text, opts=None):
     page_url = _extract_page_url(text.strip())
+    page_url = _normalize_text(page_url)
     html = ""
     for attempt in range(2):
         try:
