@@ -1,63 +1,97 @@
 # 好看 · 多平台视频下载
 
-粘贴任意平台链接或分享口令,**自动识别平台**并解析下载:
+粘贴任意平台链接或分享口令，**自动识别平台**并解析下载：
+
 视频号 / 抖音 / 快手 / 头条 / B站 / 小红书。
 
-纯 Python 标准库实现,零依赖。
+纯 Python 标准库实现，零第三方依赖；前端为单页 HTML，支持桌面端和移动端。
+
+## 功能
+
+- 自动识别平台链接和分享口令（包括短链）
+- 解析标题、作者、封面、时长和可用统计信息
+- 支持**服务器中转下载**和**CDN 直链下载**两种模式
+- B站支持清晰度切换和分P；小红书优先选择 H.264 MP4，并在主地址失效时切换备用 CDN
+- 下载接口只接受服务端签发的临时凭证，拒绝客户端自行指定上游 URL
+- 上游地址和重定向限制为公网 HTTP(S)，拒绝 `file://` 和本地/内网目标
 
 ## 快速开始
 
 ```bash
-cd 视频解析
-python3 server.py            # 默认端口 8420
+cd videodl
+python3 server.py --host 127.0.0.1 --port 8420
 ```
 
-打开 <http://127.0.0.1:8420>。
+打开 <http://127.0.0.1:8420>。需要局域网或公网访问时，可改用 `--host 0.0.0.0`，或使用 Docker 部署。
+
+## Docker 部署
+
+仓库提供 `Dockerfile` 和 `docker-compose.yml`，镜像发布到 GitHub Container Registry：
+
+```bash
+docker compose pull
+docker compose up -d --force-recreate
+docker compose ps
+```
+
+默认端口为 `8420`。如果希望容器直接使用宿主机网络，可在 compose 中设置 `network_mode: host` 并移除端口映射。
 
 ## 目录结构
 
 ```
-server.py              # 统一 HTTP 入口:静态服务 + /api/parse + /api/download 分发
-static/index.html      # 统一前端(自动识别平台、设置面板、B站清晰度/分P)
+server.py              # 统一 HTTP 入口：静态服务 + /api/parse + /api/download 分发
+static/index.html      # 统一前端（自动识别平台、设置面板、B站清晰度/分P）
 platforms/
   __init__.py          # 平台注册表与链接特征识别
-  common.py            # 公共工具(HTTP、文件名清洗)
-  weixin.py            # 视频号:finder-preview + 元宝换凭证
-  douyin.py            # 抖音:iesdouyin 分享页 _ROUTER_DATA
-  kuaishou.py          # 快手:INIT_STATE(键混淆、值明文)
-  toutiao.py           # 头条:RENDER_DATA + 预签名 VOD 凭证
-  bilibili.py          # B站:view/playurl API,html5 混流 MP4,分P/多清晰度
-  xiaohongshu.py       # 小红书:笔记页 __INITIAL_STATE__,H.264/H.265 MP4 直链
+  common.py            # 公共工具（HTTP、公网地址校验、文件名清洗）
+  weixin.py            # 视频号：finder-preview + 元宝换凭证
+  douyin.py            # 抖音：iesdouyin 分享页 _ROUTER_DATA
+  kuaishou.py          # 快手：INIT_STATE（键混淆、值明文）
+  toutiao.py           # 头条：RENDER_DATA + 预签名 VOD 凭证
+  bilibili.py          # B站：view/playurl API、html5 混流 MP4、分P/多清晰度
+  xiaohongshu.py       # 小红书：xhslink 短链、xiaohongshu.com/rednote.com 笔记页
+Dockerfile             # 容器镜像构建
+docker-compose.yml     # Compose 部署配置
 ```
 
-新增平台:在 `platforms/` 写一个模块(实现 `detect/parse/relay_urls/filename`,
-见 `__init__.py` 头部约定),注册进 `PLATFORMS` 即可,前端零改动。
+新增平台：在 `platforms/` 写一个模块（实现 `detect/parse/relay_urls/filename`，
+见 `__init__.py` 头部约定），注册到 `platforms/__init__.py` 的 `PLATFORMS`，
+并同步更新 `static/index.html` 中的 `PLATFORMS`、`DETECT` 和页面文案。
 
-## 平台凭证(可选)
+## 平台凭证（可选）
 
 | 平台 | 凭证 | 作用 | 配置方式 |
 |---|---|---|---|
-| 视频号 | 元宝 Cookie(hy_user/hy_token) | 获取视频直链(必需) | 网页设置面板 / `config.json` 的 `yuanbao_cookie` / 环境变量 `YUANBAO_COOKIE` |
-| B站 | SESSDATA | 解锁 1080P+(匿名最高 720P) | 网页设置面板 / `config.json` 的 `sessdata` / 环境变量 `BILI_SESSDATA` |
+| 视频号 | 元宝 Cookie（`hy_user`/`hy_token`） | 获取视频直链（必需） | 网页设置面板 / `config.json` 的 `yuanbao_cookie` / 环境变量 `YUANBAO_COOKIE` |
+| B站 | `SESSDATA` | 解锁 1080P+（匿名最高 720P） | 网页设置面板 / `config.json` 的 `sessdata` / 环境变量 `BILI_SESSDATA` |
 
-网页设置面板中粘贴的值存于浏览器 localStorage,优先于服务端配置。
+网页设置面板中粘贴的值存于浏览器 localStorage，优先于服务端配置。小红书公开笔记通常无需 Cookie；需要登录的受限笔记当前版本未提供 Cookie 配置。
 
 ## API
 
 | 端点 | 说明 |
 |---|---|
-| `POST /api/parse` | `{"url", "p"?, "cookie"?, "sessdata"?}` → 解析结果(含 `platform`、`downloadTicket`) |
-| `GET /api/download` | `?ticket=&mode=relay\|redirect&qn=` → 下载(`qn` 仅 B站可选) |
+| `POST /api/parse` | `{"url", "p"?, "cookie"?, "sessdata"?}` → 解析结果（含 `platform`、`downloadTicket`） |
+| `GET /api/download` | `?ticket=&mode=relay\|redirect&qn=` → 下载（`qn` 仅 B站可选） |
 | `GET /api/config` | 服务端凭证配置状态 |
 
-`mode=relay` 服务器中转(多分段自动拼接);`mode=redirect` 302 直连 CDN。
-`downloadTicket` 由服务端在解析成功后签发(1 小时内有效),下载接口只接受凭证对应的上游地址,
-拒绝客户端自行传入 URL,并限制上游及重定向只能访问公网 http/https 主机。
+`mode=relay` 由服务器中转下载，B站多分段会自动按序拼接；`mode=redirect` 返回 302 直连 CDN（仅单段地址）。
+
+`downloadTicket` 由服务端在解析成功后签发（1 小时内有效），下载接口只接受凭证对应的上游地址，
+拒绝客户端自行传入 URL；上游及重定向只能访问公网 HTTP(S) 主机。
+
+## 安全与使用提示
+
+- 不要把 Cookie 或 `SESSDATA` 提交到代码仓库或公开配置文件；建议使用专用测试账号。
+- 公开部署时建议通过 HTTPS 反向代理或 Cloudflare 暴露服务，并根据需要限制访问来源。
+- 中转模式会消耗服务器带宽；直连模式依赖 CDN 的跨域响应，失败时前端会自动回退中转。
+- 小红书图文笔记暂不支持下载；需要登录的受限内容也可能无法解析。
+- 直链有时效，过期后重新解析即可；平台页面结构变化时，对应平台模块可能需要更新。
 
 ## 常见问题
 
-- 视频号提示需配置 Cookie:登录 [元宝网页版](https://yuanbao.tencent.com),
-  F12 → Cookies 复制 `hy_user`/`hy_token`,粘贴进设置面板。
-- B站提示 720P 上限:配置 SESSDATA 解锁 1080P+。
-- 直链有时效(数小时至数天),过期重新解析即可。
-- 头条/快手/抖音的页面结构若被平台调整,对应模块需重新逆向。
+- 视频号提示需配置 Cookie：登录 [元宝网页版](https://yuanbao.tencent.com)，
+  F12 → Cookies 复制 `hy_user`/`hy_token`，粘贴进设置面板。
+- B站提示 720P 上限：配置 `SESSDATA` 解锁 1080P+。
+- 小红书短链失败：确认链接有效；当前支持 `xhslink.com`、`xiaohongshu.com` 和 `rednote.com`。
+- 直链失败但中转可用：可能是 CDN 跨域限制或签名过期，前端会自动回退中转。
