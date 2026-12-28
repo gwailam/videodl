@@ -79,6 +79,40 @@ Agent API 需要单独配置鉴权密钥（至少 16 位），环境变量优先
 
 推荐用随机长字符串作为密钥，不要提交真实密钥到仓库。未配置密钥时 Agent API 返回 `auth_not_configured`，不会开放匿名访问。
 
+### GitHub / Docker Compose 配置
+
+在 VPS 上推荐把真实密钥放在不提交到仓库的 `.env` 文件中：
+
+```dotenv
+VIDEODL_AGENT_API_KEY=<生成一个随机长密钥>
+```
+
+可以用下面的命令生成一个随机密钥：
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(24))"
+```
+
+Compose 中引用该变量：
+
+```yaml
+environment:
+  VIDEODL_AGENT_API_KEY: "${VIDEODL_AGENT_API_KEY}"
+```
+
+也可以把密钥直接写入本地 compose 的 `environment`，但不要把包含真实密钥的文件提交到 GitHub。
+仓库中的 `docker-compose.yml` 和 `config.example.json` 只保留空占位符，不包含任何真实密钥。
+
+修改配置后需要重新创建容器才能读取新环境变量：
+
+```bash
+docker compose up -d --force-recreate
+docker exec videodl env | grep VIDEODL_AGENT_API_KEY
+```
+
+Agent 客户端使用独立的环境变量 `VIDEODL_API_BASE` 和 `VIDEODL_API_KEY`；其中
+`VIDEODL_API_KEY` 应与服务器上的 `VIDEODL_AGENT_API_KEY` 一致，不需要写进 videodl 容器。
+
 ## API
 
 | 端点 | 说明 |
@@ -101,11 +135,19 @@ Agent API 需要单独配置鉴权密钥（至少 16 位），环境变量优先
 |---|---|
 | `POST /api/agent/parse` | `{"url", "p"?}` → 平台识别、支持状态和受鉴权保护的下载入口 |
 | `GET /api/agent/download?ticket=&mode=relay&qn=` | 下载已解析的视频（仅 `relay` 中转模式） |
+| `POST /api/agent/download/task` | `{"ticket", "mode":"relay", "qn"?}` → 创建后台下载任务 |
+| `GET /api/agent/download/task/<taskId>` | 查询任务状态；完成后返回文件名、大小和文件入口 |
+| `GET /api/agent/download/task/<taskId>/file` | 获取已完成文件，支持 `Range` 断点续传 |
 
 解析成功且内容可下载时，响应包含 `platform`、`platformName`、`title`、`author`、`downloadable`、
-`downloadUrlPath`、`downloadFilename`、`downloadExpiresIn` 和 `downloadTicket`；Agent 不应直接获取平台 CDN 地址。
+`metadata`、`durationText`、`quality`、`downloadUrlPath`、`downloadFilename`、`downloadExpiresIn`、
+`downloadTicket` 和后台任务入口；Agent 不应直接获取平台 CDN 地址。
+`downloadFilename` 包含平台、标题、作者、时长、清晰度及 B站分P等可用信息。
 未识别平台返回 `supported: false` 与 `code: "unsupported_platform"`；平台已识别但内容不支持时返回
 `code: "unsupported_content"`。鉴权失败返回 HTTP 401，密钥未配置返回 HTTP 503。
+
+后台任务会异步下载并自动重试瞬时失败；Agent 轮询到 `ready` 后再从文件接口取回视频。
+任务状态为 `queued`、`downloading`、`ready`、`failed`，完成任务及临时文件默认保留 1 小时。
 
 仓库中的 `skills/videodl-agent/SKILL.md` 可直接交给 Agent 学习如何使用该接口；运行环境需提供
 `VIDEODL_API_BASE` 与 `VIDEODL_API_KEY`，不要将真实部署地址或密钥写进仓库。

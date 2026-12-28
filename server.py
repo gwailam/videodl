@@ -26,11 +26,13 @@ Agent API(需 Bearer 鉴权):
 
 import argparse
 import hmac
+import http.client
 import json
 import os
 import re
 import secrets
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -41,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platforms  # noqa: E402
 from platforms.common import (  # noqa: E402
-    UA_DESKTOP, is_public_http_url, safe_urlopen,
+    UA_DESKTOP, is_public_http_url, safe_urlopen, sanitize_filename,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -49,8 +51,15 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 DOWNLOAD_TICKET_TTL = 3600
 MAX_DOWNLOAD_TICKETS = 2048
+AGENT_TASK_TTL = 3600
+MAX_AGENT_TASKS = 32
+AGENT_TASK_MAX_CONCURRENT = 4
 _DOWNLOAD_TICKETS = {}
 _DOWNLOAD_TICKETS_LOCK = threading.Lock()
+_AGENT_TASKS = {}
+_AGENT_TASKS_LOCK = threading.Lock()
+_AGENT_TASK_SEMAPHORE = threading.BoundedSemaphore(AGENT_TASK_MAX_CONCURRENT)
+_AGENT_TASK_DIR = os.path.join(tempfile.gettempdir(), "videodl-agent-tasks")
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -90,6 +99,89 @@ def agent_api_key():
         cfg = load_config()
         key = str(cfg.get("agent_api_key", "") or "").strip()
     return key if len(key) >= 16 else ""
+
+
+def _truncate_utf8(text, max_bytes):
+    """按 UTF-8 字节上限截断字符串,避免文件名超过文件系统限制。"""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    out = []
+    used = 0
+    for ch in text:
+        size = len(ch.encode("utf-8"))
+        if used + size > max_bytes:
+            break
+        out.append(ch)
+        used += size
+    return "".join(out).rstrip()
+
+
+def fmt_duration(ms):
+    """把毫秒时长格式化为文件名友好的短文本。"""
+    try:
+        seconds = max(0, int(int(ms) / 1000))
+    except (TypeError, ValueError):
+        return ""
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return "%dh%02dm" % (hours, minutes)
+    if minutes:
+        return "%dm%02ds" % (minutes, secs)
+    return "%ds" % secs if seconds else ""
+
+
+def _agent_metadata(mod, result):
+    """提取 Agent 需要的统一视频元数据。"""
+    quality = (result.get("qualityName") or result.get("definition")
+               or result.get("codec") or "")
+    metadata = {
+        "platform": result.get("platform") or mod.KEY,
+        "platformName": result.get("platformName") or mod.NAME,
+        "title": str(result.get("title") or ""),
+        "author": str(result.get("author") or ""),
+        "durationMs": int(result.get("durationMs") or 0),
+        "durationText": fmt_duration(result.get("durationMs")),
+        "quality": str(quality or ""),
+    }
+    if mod.KEY == "bilibili":
+        metadata["page"] = int(result.get("selectedPage") or 1)
+        metadata["pageCount"] = int(result.get("pageCount") or 1)
+    return metadata
+
+
+def build_agent_filename(metadata, mod_key, qn=None, quality_names=None):
+    """生成包含平台、标题、作者、时长、清晰度/分P等信息的文件名。"""
+    platform = sanitize_filename(metadata.get("platformName"), mod_key)
+    title = sanitize_filename(metadata.get("title"), "%s_video" % mod_key)
+    author = sanitize_filename(metadata.get("author"), "")
+    duration = metadata.get("durationText") or ""
+    quality = metadata.get("quality") or ""
+    if mod_key == "bilibili":
+        names = quality_names or {}
+        if qn in names:
+            quality = names[qn]
+        page = int(metadata.get("page") or 1)
+        page_count = int(metadata.get("pageCount") or 1)
+        page_text = "P%02d" % page if page_count > 1 else ""
+    else:
+        page_text = ""
+    parts = [
+        _truncate_utf8(platform, 40),
+        _truncate_utf8(title, 120),
+        _truncate_utf8(author, 40),
+        _truncate_utf8(duration, 24),
+        _truncate_utf8(page_text, 16),
+        _truncate_utf8(quality, 32),
+    ]
+    name = "_".join(p for p in parts if p)
+    if len(name.encode("utf-8")) > 220:
+        excess = len(name.encode("utf-8")) - 220
+        max_title_bytes = max(24, len(parts[1].encode("utf-8")) - excess)
+        parts[1] = _truncate_utf8(parts[1], max_title_bytes)
+        name = "_".join(p for p in parts if p)
+    return _truncate_utf8(name, 220) + ".mp4"
 
 
 def _ticket_params(mod, result, opts):
@@ -158,6 +250,12 @@ def create_download_ticket(mod, result, opts):
     if not result.get("isVideo"):
         return None
     params, allowed_qn = _ticket_params(mod, result, opts)
+    metadata = _agent_metadata(mod, result)
+    quality_names = {}
+    if mod.KEY == "bilibili":
+        for item in result.get("qualities") or []:
+            if isinstance(item, dict) and item.get("qn") is not None:
+                quality_names[int(item["qn"])] = str(item.get("name") or "")
     token = secrets.token_urlsafe(24)
     now = time.time()
     with _DOWNLOAD_TICKETS_LOCK:
@@ -171,6 +269,8 @@ def create_download_ticket(mod, result, opts):
             "platform": mod.KEY,
             "params": params,
             "allowed_qn": allowed_qn,
+            "metadata": metadata,
+            "quality_names": quality_names,
             "expires": now + DOWNLOAD_TICKET_TTL,
         }
     return token
@@ -191,7 +291,201 @@ def get_download_ticket(token):
             "platform": entry["platform"],
             "params": dict(entry["params"]),
             "allowed_qn": set(entry["allowed_qn"]),
+            "metadata": dict(entry["metadata"]),
+            "quality_names": dict(entry["quality_names"]),
         }
+
+
+def _resolve_agent_params(entry, qs):
+    """校验 Agent 任务参数,返回 (params, filename)。"""
+    key = entry["platform"]
+    mod = platforms.get(key)
+    if mod is None:
+        raise ValueError("未知平台:%s" % key)
+    mode = (qs.get("mode") or ["relay"])[0]
+    if mode != "relay":
+        raise ValueError("Agent 下载仅支持 relay 模式")
+    params = dict(entry["params"])
+    qn_raw = (qs.get("qn") or [""])[0].strip()
+    if qn_raw and key == "bilibili":
+        try:
+            qn = int(qn_raw)
+        except ValueError:
+            raise ValueError("无效的清晰度参数")
+        if qn not in entry["allowed_qn"]:
+            raise ValueError("清晰度不在当前视频的可选范围内")
+        params["qn"] = qn
+    filename = build_agent_filename(
+        entry["metadata"], key, params.get("qn"), entry["quality_names"])
+    return mod, params, filename
+
+
+def _fetch_agent_file(mod, params, filename, dest):
+    """后台拉取视频到临时文件,支持分段拼接、断点续传和瞬时重试。"""
+    headers = {}
+    try:
+        headers = mod.relay_headers(params) or {}
+    except Exception:  # noqa: BLE001
+        headers = {}
+    last_err = None
+    for attempt in range(3):
+        try:
+            urls = mod.relay_urls(params)
+            if not urls:
+                raise ValueError("未获取到下载地址")
+            for u in urls:
+                if not isinstance(u, str) or not is_public_http_url(u):
+                    raise ValueError("下载地址无效或指向非公网主机")
+            total = 0
+            task_id = os.path.basename(dest).rsplit(".", 1)[0]
+            with _AGENT_TASKS_LOCK:
+                task = _AGENT_TASKS.get(task_id)
+                if task:
+                    task["progressBytes"] = 0
+                    task["updatedAt"] = time.time()
+            with open(dest, "wb") as out:
+                for u in urls:
+                    segment_start = total
+                    resumed = False
+                    for resume in range(4):
+                        req = urllib.request.Request(u)
+                        req.add_header("User-Agent", UA_DESKTOP)
+                        for k, v in headers.items():
+                            req.add_header(k, v)
+                        offset = total - segment_start
+                        if offset:
+                            req.add_header("Range", "bytes=%d-" % offset)
+                        interrupted = False
+                        try:
+                            with safe_urlopen(req, timeout=60) as up:
+                                if offset and getattr(up, "status", 200) == 200:
+                                    # 上游不支持 Range,不能把整段重复追加到已有内容后。
+                                    raise RuntimeError("上游不支持断点续传,改用整段重试")
+                                content_length = up.headers.get("Content-Length")
+                                content_range = up.headers.get("Content-Range")
+                                segment_remaining = None
+                                if content_range and "/" in content_range:
+                                    tail = content_range.rsplit("/", 1)[-1].strip()
+                                    if tail.isdigit():
+                                        segment_remaining = int(tail) - offset
+                                elif content_length and content_length.isdigit():
+                                    segment_remaining = int(content_length)
+                                while True:
+                                    try:
+                                        chunk = up.read(64 * 1024)
+                                    except (OSError, http.client.HTTPException):
+                                        interrupted = True
+                                        break
+                                    if not chunk:
+                                        break
+                                    out.write(chunk)
+                                    total += len(chunk)
+                                    with _AGENT_TASKS_LOCK:
+                                        task = _AGENT_TASKS.get(task_id)
+                                        if task:
+                                            task["progressBytes"] = total
+                                            task["updatedAt"] = time.time()
+                        except urllib.error.HTTPError:
+                            raise
+                        except (urllib.error.URLError, OSError,
+                                http.client.HTTPException):
+                            interrupted = True
+                        downloaded = total - segment_start
+                        if not interrupted:
+                            if segment_remaining is not None and downloaded < segment_remaining:
+                                interrupted = True
+                            else:
+                                resumed = True
+                                break
+                        if downloaded == 0:
+                            raise RuntimeError("上游连接失败:未收到数据")
+                        if resume < 3:
+                            time.sleep(1.0 + resume)
+                    if not resumed:
+                        raise RuntimeError("上游连接失败:多次续传未完成")
+            return total
+        except urllib.error.HTTPError as e:
+            last_err = RuntimeError("上游下载错误:%s" % e.code)
+        except (urllib.error.URLError, OSError) as e:
+            last_err = RuntimeError("上游连接失败:%s" % e)
+        except (ValueError, RuntimeError) as e:
+            last_err = e
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        if attempt < 2:
+            time.sleep(1.0 + attempt)
+    raise last_err or RuntimeError("下载失败")
+
+
+def _run_agent_task(task_id):
+    with _AGENT_TASKS_LOCK:
+        task = _AGENT_TASKS.get(task_id)
+        if not task:
+            return
+        task["status"] = "downloading"
+        task["updatedAt"] = time.time()
+    try:
+        with _AGENT_TASK_SEMAPHORE:
+            entry = get_download_ticket(task["ticket"])
+            if entry is None:
+                raise ValueError("下载凭证无效或已过期,请重新解析后再下载")
+            mod, params, filename = _resolve_agent_params(entry, task["query"])
+            dest = os.path.join(_AGENT_TASK_DIR, task_id + ".mp4")
+            size = _fetch_agent_file(mod, params, filename, dest)
+        with _AGENT_TASKS_LOCK:
+            task = _AGENT_TASKS.get(task_id)
+            if task:
+                task["status"] = "ready"
+                task["sizeBytes"] = size
+                task["updatedAt"] = time.time()
+    except Exception as e:  # noqa: BLE001
+        try:
+            os.remove(os.path.join(_AGENT_TASK_DIR, task_id + ".mp4"))
+        except OSError:
+            pass
+        with _AGENT_TASKS_LOCK:
+            task = _AGENT_TASKS.get(task_id)
+            if task:
+                task["status"] = "failed"
+                task["error"] = str(e)
+                task["updatedAt"] = time.time()
+
+
+def _agent_task_view(task_id):
+    with _AGENT_TASKS_LOCK:
+        task = _AGENT_TASKS.get(task_id)
+        if not task:
+            return None
+        now = time.time()
+        if task["status"] in ("ready", "failed") and task["expires"] <= now:
+            path = task.get("filePath")
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            del _AGENT_TASKS[task_id]
+            return None
+        view = {
+            "ok": True,
+            "taskId": task["taskId"],
+            "status": task["status"],
+            "createdAt": task["createdAt"],
+            "updatedAt": task["updatedAt"],
+            "expiresAt": task["expires"],
+            "progressBytes": task.get("progressBytes", 0),
+        }
+        if task["status"] == "ready":
+            view.update({
+                "sizeBytes": task["sizeBytes"],
+                "downloadFilename": task["filename"],
+                "fileUrlPath": "/api/agent/download/task/%s/file" % task["taskId"],
+            })
+        elif task["status"] == "failed":
+            view["error"] = task.get("error") or "下载失败"
+        return view
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -276,6 +570,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_agent_error("invalid_request", "Agent 下载仅支持 relay 模式", 400)
                 return
             self.handle_download(qs, agent=True)
+        elif path == "/api/agent/download/task":
+            if not self.require_agent_auth():
+                return
+            ticket = (qs.get("ticket") or [""])[0].strip()
+            self.handle_agent_task(ticket, qs)
+        elif path.startswith("/api/agent/download/task/"):
+            if not self.require_agent_auth():
+                return
+            parts = path.split("/")
+            if len(parts) == 7 and parts[6] == "file":
+                self.handle_agent_task_file(parts[5])
+            elif len(parts) == 6:
+                self.handle_agent_task_status(parts[5])
+            else:
+                self.send_agent_error("invalid_request", "未知路径", 404)
         else:
             self.serve_static(path.lstrip("/"))
 
@@ -288,6 +597,16 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_agent_auth():
                 return
             self.handle_parse(self.read_json_body(), agent=True)
+            return
+        if parsed.path == "/api/agent/download/task":
+            if not self.require_agent_auth():
+                return
+            body = self.read_json_body()
+            ticket = str(body.get("ticket") or "").strip()
+            qs = {"mode": [str(body.get("mode") or "relay")]}
+            if body.get("qn") is not None:
+                qs["qn"] = [str(body["qn"])]
+            self.handle_agent_task(ticket, qs)
             return
         self.send_json({"error": "未知路径"}, 404)
 
@@ -313,6 +632,147 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_agent_error(self, code, message, status):
         self.send_json({"ok": False, "code": code, "error": message}, status)
+
+    def handle_agent_task(self, ticket, qs):
+        entry = get_download_ticket(ticket)
+        if entry is None:
+            self.send_agent_error(
+                "ticket_invalid", "下载凭证无效或已过期,请重新解析后再下载", 401)
+            return
+        try:
+            _resolve_agent_params(entry, qs)
+        except ValueError as e:
+            self.send_agent_error("invalid_request", str(e), 400)
+            return
+        now = time.time()
+        with _AGENT_TASKS_LOCK:
+            for key, item in list(_AGENT_TASKS.items()):
+                if item["status"] in ("ready", "failed") and item["expires"] <= now:
+                    path = item.get("filePath")
+                    if path:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+                    del _AGENT_TASKS[key]
+            while len(_AGENT_TASKS) >= MAX_AGENT_TASKS:
+                oldest_key = next(
+                    (k for k, v in _AGENT_TASKS.items()
+                     if v["status"] in ("ready", "failed")), None)
+                if oldest_key is None:
+                    self.send_agent_error(
+                        "task_limit", "下载任务队列已满,请稍后重试", 429)
+                    return
+                old = _AGENT_TASKS.pop(oldest_key)
+                path = old.get("filePath")
+                if path:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            task_id = secrets.token_urlsafe(12)
+            task = {
+                "taskId": task_id,
+                "ticket": ticket,
+                "query": dict(qs),
+                "status": "queued",
+                "createdAt": now,
+                "updatedAt": now,
+                "expires": now + AGENT_TASK_TTL,
+                "filename": build_agent_filename(
+                    entry["metadata"], entry["platform"],
+                    (qs.get("qn") or [entry["params"].get("qn")])[0],
+                    entry["quality_names"]),
+                "filePath": os.path.join(_AGENT_TASK_DIR, task_id + ".mp4"),
+            }
+            _AGENT_TASKS[task_id] = task
+        try:
+            os.makedirs(_AGENT_TASK_DIR, exist_ok=True)
+        except OSError as e:
+            with _AGENT_TASKS_LOCK:
+                _AGENT_TASKS.pop(task_id, None)
+            self.send_agent_error("internal_error", "任务目录创建失败:%s" % e, 500)
+            return
+        thread = threading.Thread(target=_run_agent_task, args=(task_id,), daemon=True)
+        thread.start()
+        self.send_json({
+            "ok": True, "taskId": task_id, "status": "queued",
+            "pollPath": "/api/agent/download/task/%s" % task_id,
+            "createdAt": now, "expiresAt": now + AGENT_TASK_TTL,
+        })
+
+    def handle_agent_task_status(self, task_id):
+        view = _agent_task_view(task_id)
+        if view is None:
+            self.send_agent_error("task_not_found", "下载任务不存在或已过期", 404)
+            return
+        self.send_json(view)
+
+    def handle_agent_task_file(self, task_id):
+        view = _agent_task_view(task_id)
+        if view is None:
+            self.send_agent_error("task_not_found", "下载任务不存在或已过期", 404)
+            return
+        if view["status"] != "ready":
+            self.send_agent_error(
+                "task_not_ready", "下载任务尚未完成,当前状态:%s" % view["status"], 409)
+            return
+        with _AGENT_TASKS_LOCK:
+            task = _AGENT_TASKS.get(task_id)
+            if not task:
+                self.send_agent_error("task_not_found", "下载任务不存在或已过期", 404)
+                return
+            path = task["filePath"]
+            filename = task["filename"]
+        if not os.path.isfile(path):
+            self.send_agent_error("task_not_found", "下载文件不存在或已过期", 404)
+            return
+        try:
+            size = os.path.getsize(path)
+            start = 0
+            end = size - 1
+            range_header = self.headers.get("Range")
+            partial = False
+            if range_header:
+                m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+                if not m or (not m.group(1) and not m.group(2)):
+                    self.send_agent_error("invalid_request", "无效的 Range 请求", 416)
+                    return
+                if m.group(1):
+                    start = int(m.group(1))
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+                else:
+                    suffix = int(m.group(2))
+                    start = max(0, size - suffix)
+                if start >= size or start > end:
+                    self.send_agent_error("invalid_request", "Range 超出文件范围", 416)
+                    return
+                partial = True
+            with open(path, "rb") as f:
+                self.send_response(206 if partial else 200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                if partial:
+                    self.send_header("Content-Range",
+                                     "bytes %d-%d/%d" % (start, end, size))
+                quoted = urllib.parse.quote(filename.encode("utf-8"))
+                self.send_header("Content-Disposition",
+                                 "attachment; filename*=UTF-8''%s" % quoted)
+                self.end_headers()
+                f.seek(start)
+                remaining = end - start + 1
+                while True:
+                    chunk = f.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except OSError:
+            self.send_agent_error("internal_error", "读取下载文件失败", 500)
 
     def handle_parse(self, body, agent=False):
         text = str(body.get("url") or "").strip()
@@ -375,12 +835,15 @@ class Handler(BaseHTTPRequestHandler):
             result.pop("backupUrls", None)
             result["ok"] = True
             result["supported"] = True
+            metadata = _agent_metadata(mod, result)
+            result["metadata"] = metadata
+            result["durationText"] = metadata["durationText"]
+            result["quality"] = metadata["quality"]
             if result.get("isVideo") and ticket:
                 entry = get_download_ticket(ticket)
-                try:
-                    filename = mod.filename(entry["params"]) + ".mp4"
-                except Exception:  # noqa: BLE001
-                    filename = "%s_video.mp4" % mod.KEY
+                filename = build_agent_filename(
+                    entry["metadata"], mod.KEY, entry["params"].get("qn"),
+                    entry["quality_names"])
                 result.update({
                     "downloadable": True,
                     "downloadUrlPath": "/api/agent/download?" + urllib.parse.urlencode({
@@ -389,6 +852,10 @@ class Handler(BaseHTTPRequestHandler):
                     "downloadFilename": filename,
                     "downloadExpiresIn": DOWNLOAD_TICKET_TTL,
                 })
+                result["downloadTaskPath"] = "/api/agent/download/task"
+                result["downloadTaskBody"] = {
+                    "ticket": ticket, "mode": "relay",
+                }
             else:
                 result.update({
                     "downloadable": False, "code": "unsupported_content",
@@ -478,11 +945,8 @@ class Handler(BaseHTTPRequestHandler):
                 fail("download_unavailable", "下载地址无效或指向非公网主机", 422)
                 return
 
-        try:
-            name = mod.filename(params)
-        except Exception:  # noqa: BLE001
-            name = "%s_video" % key
-        filename = name + ".mp4"
+        filename = build_agent_filename(
+            entry["metadata"], key, params.get("qn"), entry["quality_names"])
         headers = {}
         try:
             headers = mod.relay_headers(params) or {}

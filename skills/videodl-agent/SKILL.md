@@ -49,11 +49,53 @@ Interpret the JSON response:
 - `ok: true`, `supported: true`, `downloadable: false`, `code: "unsupported_content"`: the platform is recognized, but this item is not downloadable (for example, an image post or a restricted item). Report `error` or `reason` and stop.
 - `ok: false`: report `code` and `error` to the user. For `unauthorized`, ask for a valid API key and do not retry with guessed keys. For `ticket_invalid`, re-run Step 1. For `parse_failed`, report the platform parsing error and stop.
 
-The parse response contains `downloadUrlPath`, `downloadFilename`, `downloadExpiresIn`, and `downloadTicket`. Do not expose raw platform CDN URLs; the Agent API intentionally omits them.
+The parse response contains `metadata`, `durationText`, `quality`, `downloadUrlPath`, `downloadFilename`,
+`downloadExpiresIn`, `downloadTicket`, `downloadTaskPath`, and `downloadTaskBody`. The filename already
+contains the platform, title, author, duration, quality and Bilibili page when available. Do not expose raw
+platform CDN URLs; the Agent API intentionally omits them.
 
 ## Step 2: Download the video
 
-Build the authenticated download URL from the returned path:
+Prefer the background task flow. It avoids holding one long HTTP connection and lets the Agent poll while
+the server finishes downloading and retrying transient failures.
+
+Create a task with the same Bearer key:
+
+```http
+POST {VIDEODL_API_BASE}/api/agent/download/task
+Authorization: Bearer {VIDEODL_API_KEY}
+Content-Type: application/json
+
+{"ticket": "<downloadTicket>", "mode": "relay"}
+```
+
+The response contains `taskId` and `pollPath`. Poll with the Bearer key every 2–5 seconds until `status`
+is `ready` or `failed`. `progressBytes` shows how many bytes the server has downloaded so far:
+
+```http
+GET {VIDEODL_API_BASE}{pollPath}
+Authorization: Bearer {VIDEODL_API_KEY}
+```
+
+When `status` is `ready`, fetch the finished file from `fileUrlPath` with the same Bearer key:
+
+```http
+GET {VIDEODL_API_BASE}{fileUrlPath}
+Authorization: Bearer {VIDEODL_API_KEY}
+```
+
+Use `downloadFilename` from the ready response as the local filename. If a file transfer is interrupted,
+retry with a `Range` header from the number of bytes already saved:
+
+```http
+Range: bytes=<bytes-already-saved>-
+```
+
+The file endpoint supports `206 Partial Content` and `Accept-Ranges`. Do not claim success until the saved
+file size matches `sizeBytes`. Task files and metadata expire after `expiresAt` (normally one hour); if a
+task reports `task_not_found`, re-parse to get a fresh ticket.
+
+For compatibility, the synchronous authenticated download URL is also available:
 
 ```text
 {VIDEODL_API_BASE}{downloadUrlPath}
@@ -74,12 +116,15 @@ curl -sS -L "$VIDEODL_API_BASE$DOWNLOAD_URL_PATH" \
   -o "$DOWNLOAD_FILENAME"
 ```
 
-The successful response is binary `video/mp4` data; save it using `downloadFilename`. Agent downloads use the server relay mode only. Do not switch to `mode=redirect`, and do not pass a user-supplied upstream URL.
+The successful response is binary `video/mp4` data; save it using `downloadFilename`. Agent downloads use
+the server relay mode only. Do not switch to `mode=redirect`, and do not pass a user-supplied upstream URL.
 
 If the download returns a JSON error:
 
 - `ticket_invalid` or `download_unavailable`: re-run Step 1 to get a fresh ticket and retry once.
 - `download_failed`: report that the upstream link failed and suggest retrying later.
+- `task_not_found`: re-run Step 1 to create a fresh task.
+- `task_not_ready`: continue polling; do not download the file endpoint yet.
 - `invalid_request`: report the error and do not invent parameters.
 - `unauthorized`: stop and ask for a valid API key.
 
