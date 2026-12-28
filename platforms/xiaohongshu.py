@@ -46,13 +46,42 @@ def _extract_page_url(text):
             resp.close()
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise ValueError("小红书短链请求失败:%s" % e)
-        if DIRECT_LINK_RE.search(final_url):
-            return final_url
+        target = _find_note_url(final_url)
+        if target:
+            return target
         raise ValueError("短链跳转后未找到笔记页,请确认链接有效")
     m = DIRECT_LINK_RE.search(text)
     if m:
         return m.group(0)
     raise ValueError("未找到小红书链接,请粘贴 xhslink.com 短链或完整分享口令")
+
+
+def _find_note_url(url):
+    """在跳转 URL 或登录页 redirectPath 中找出真实笔记地址。"""
+    m = DIRECT_LINK_RE.search(url or "")
+    if m:
+        return m.group(0)
+    try:
+        query = urllib.parse.urlparse(url or "").query
+        redirect_path = urllib.parse.parse_qs(query).get("redirectPath", [""])[0]
+    except ValueError:
+        redirect_path = ""
+    if not redirect_path:
+        return ""
+    m = DIRECT_LINK_RE.search(redirect_path)
+    if m:
+        return m.group(0)
+    # redirectPath 可能被多次 URL 编码,逐层解码后再次匹配。
+    decoded = redirect_path
+    for _ in range(3):
+        next_decoded = urllib.parse.unquote(decoded)
+        if next_decoded == decoded:
+            break
+        decoded = next_decoded
+        m = DIRECT_LINK_RE.search(decoded)
+        if m:
+            return m.group(0)
+    return ""
 
 
 def _replace_js_undefined(raw):
@@ -155,12 +184,21 @@ def _video_streams(note_data):
 
 def parse(text, opts=None):
     page_url = _extract_page_url(text.strip())
-    try:
-        resp, _ = http_get(page_url, timeout=TIMEOUT, ua=UA_MOBILE)
-        html = resp.read().decode("utf-8", "replace")
-        resp.close()
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise ValueError("小红书页面请求失败:%s" % e)
+    html = ""
+    for attempt in range(2):
+        try:
+            resp, final_url = http_get(page_url, timeout=TIMEOUT, ua=UA_MOBILE)
+            html = resp.read().decode("utf-8", "replace")
+            resp.close()
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise ValueError("小红书页面请求失败:%s" % e)
+        if INITIAL_STATE_RE.search(html):
+            break
+        target = _find_note_url(final_url)
+        if target and target != page_url:
+            page_url = target
+            continue
+        break
 
     state = _parse_state(html)
     note_data = _get_note_data(state)
