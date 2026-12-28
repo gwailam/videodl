@@ -45,11 +45,13 @@ platforms/
 
 | 端点 | 说明 |
 |---|---|
-| `POST /api/parse` | `{"url", "p"?, "cookie"?, "sessdata"?}` → 解析结果(含 `platform`、`downloadParams`) |
-| `GET /api/download` | `?platform=&params=<json>&mode=relay\|redirect&sessdata=` → 下载 |
+| `POST /api/parse` | `{"url", "p"?, "cookie"?, "sessdata"?}` → 解析结果(含 `platform`、`downloadTicket`) |
+| `GET /api/download` | `?ticket=&mode=relay\|redirect&qn=` → 下载(`qn` 仅 B站可选) |
 | `GET /api/config` | 服务端凭证配置状态 |
 
 `mode=relay` 服务器中转(多分段自动拼接);`mode=redirect` 302 直连 CDN。
+`downloadTicket` 由服务端在解析成功后签发(1 小时内有效),下载接口只接受凭证对应的上游地址,
+拒绝客户端自行传入 URL,并限制上游及重定向只能访问公网 http/https 主机。
 
 ## 常见问题
 

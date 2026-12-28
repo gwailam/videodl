@@ -18,11 +18,13 @@ KEY = "kuaishou"
 NAME = "快手"
 
 SHORT_LINK_RE = re.compile(r"https?://v\.kuaishou\.com/[A-Za-z0-9_\-]+/?")
-PHOTO_PAGE_RE = re.compile(r"chenzhongtech\.com/fw/photo/([A-Za-z0-9_\-]+)")
+PHOTO_PAGE_RE = re.compile(
+    r"chenzhongtech\.com/fw/(?:photo|long-video)/([A-Za-z0-9_\-]+)")
 INIT_STATE_RE = re.compile(
     r"window\.INIT_STATE\s*=\s*(\{.*?\})\s*;?\s*</script>", re.S)
 
-_DETECT_RE = re.compile(r"v\.kuaishou\.com/|chenzhongtech\.com/fw/photo/")
+_DETECT_RE = re.compile(
+    r"v\.kuaishou\.com/|chenzhongtech\.com/fw/(?:photo|long-video)/")
 
 
 def detect(text):
@@ -41,7 +43,8 @@ def _extract_page_url(text):
         raise ValueError("短链跳转后未找到作品页,请确认链接有效")
     m = PHOTO_PAGE_RE.search(text)
     if m:
-        return "https://v.m.chenzhongtech.com/fw/photo/%s/" % m.group(1)
+        kind = "long-video" if "/fw/long-video/" in text else "photo"
+        return "https://v.m.chenzhongtech.com/fw/%s/%s/" % (kind, m.group(1))
     raise ValueError("未找到快手链接,请粘贴 v.kuaishou.com 短链或完整分享口令")
 
 

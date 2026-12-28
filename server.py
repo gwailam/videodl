@@ -10,7 +10,7 @@
 
 API:
   POST /api/parse   {"url", "p"?, "cookie"?, "sessdata"?} → 解析结果
-  GET  /api/download?platform=&params=<json>&mode=relay|redirect
+  GET  /api/download?ticket=&mode=relay|redirect&qn=?
   GET  /api/config  → 服务端凭证配置状态
 
 凭证(config.json 或环境变量,前端传入优先):
@@ -21,7 +21,10 @@ API:
 import argparse
 import json
 import os
+import re
+import secrets
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -30,11 +33,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platforms  # noqa: E402
-from platforms.common import UA_DESKTOP  # noqa: E402
+from platforms.common import (  # noqa: E402
+    UA_DESKTOP, is_public_http_url, safe_urlopen,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
+DOWNLOAD_TICKET_TTL = 3600
+MAX_DOWNLOAD_TICKETS = 2048
+_DOWNLOAD_TICKETS = {}
+_DOWNLOAD_TICKETS_LOCK = threading.Lock()
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -65,6 +74,94 @@ def server_credential(kind):
         return (os.environ.get("BILI_SESSDATA", "").strip()
                 or str(cfg.get("sessdata", "") or "").strip())
     return ""
+
+
+def _ticket_params(mod, result, opts):
+    """仅保留平台下载所需字段,URL 必须由解析器给出且为 http/https。"""
+    dp = result.get("downloadParams")
+    if not isinstance(dp, dict):
+        raise ValueError("解析结果缺少下载参数")
+    if mod.KEY == "bilibili":
+        bvid = str(dp.get("bvid") or "").strip()
+        cid = str(dp.get("cid") or "").strip()
+        if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid) or not cid.isdigit():
+            raise ValueError("解析结果缺少有效的 B 站视频参数")
+        try:
+            qn = int(dp.get("qn"))
+            page = int(dp.get("p") or 1)
+            page_count = int(dp.get("pageCount") or 1)
+        except (TypeError, ValueError):
+            raise ValueError("解析结果缺少有效的 B 站清晰度或分 P 参数")
+        sessdata = ((opts.get("sessdata") or "").strip()
+                    or (opts.get("server_sessdata") or "").strip())
+        params = {
+            "bvid": bvid, "cid": cid, "qn": qn,
+            "title": str(dp.get("title") or "")[:256],
+            "p": page, "pageCount": page_count,
+            "sessdata": sessdata,
+        }
+        allowed_qn = {qn}
+        for item in result.get("qualities") or []:
+            if isinstance(item, dict):
+                try:
+                    allowed_qn.add(int(item.get("qn")))
+                except (TypeError, ValueError):
+                    continue
+        return params, allowed_qn
+
+    url = str(dp.get("url") or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        parsed = None
+    if (parsed is None or parsed.scheme.lower() not in ("http", "https")
+            or not parsed.hostname):
+        raise ValueError("解析返回的下载地址无效")
+    params = {"url": url, "title": str(dp.get("title") or "")[:256]}
+    if dp.get("id") is not None:
+        params["id"] = str(dp.get("id"))[:256]
+    return params, set()
+
+
+def create_download_ticket(mod, result, opts):
+    """解析成功后签发服务端下载凭证,客户端不能自行指定上游 URL。"""
+    if not result.get("isVideo"):
+        return None
+    params, allowed_qn = _ticket_params(mod, result, opts)
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    with _DOWNLOAD_TICKETS_LOCK:
+        for key, entry in list(_DOWNLOAD_TICKETS.items()):
+            if entry["expires"] <= now:
+                del _DOWNLOAD_TICKETS[key]
+        while len(_DOWNLOAD_TICKETS) >= MAX_DOWNLOAD_TICKETS:
+            oldest = next(iter(_DOWNLOAD_TICKETS))
+            del _DOWNLOAD_TICKETS[oldest]
+        _DOWNLOAD_TICKETS[token] = {
+            "platform": mod.KEY,
+            "params": params,
+            "allowed_qn": allowed_qn,
+            "expires": now + DOWNLOAD_TICKET_TTL,
+        }
+    return token
+
+
+def get_download_ticket(token):
+    if not token:
+        return None
+    now = time.time()
+    with _DOWNLOAD_TICKETS_LOCK:
+        entry = _DOWNLOAD_TICKETS.get(token)
+        if entry is None:
+            return None
+        if entry["expires"] <= now:
+            del _DOWNLOAD_TICKETS[token]
+            return None
+        return {
+            "platform": entry["platform"],
+            "params": dict(entry["params"]),
+            "allowed_qn": set(entry["allowed_qn"]),
+        }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -166,6 +263,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         try:
             result = mod.parse(text, opts)
+            ticket = create_download_ticket(mod, result, opts)
         except ValueError as e:
             self.send_json({"error": str(e)}, 422)
             return
@@ -174,6 +272,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         result.setdefault("platform", mod.KEY)
         result.setdefault("platformName", mod.NAME)
+        if ticket:
+            result["downloadTicket"] = ticket
+        result.pop("downloadParams", None)
         self.send_json(result)
 
     # ---------- 下载 ----------
@@ -187,42 +288,54 @@ class Handler(BaseHTTPRequestHandler):
 
         opener = urllib.request.build_opener(NoRedirect)
         cur = url
-        try:
-            for _ in range(5):
-                req = urllib.request.Request(cur, headers=dict(headers or {}))
-                req.add_header("User-Agent", UA_DESKTOP)
-                try:
-                    with opener.open(req, timeout=20) as r:
-                        r.read(0)
-                        return cur
-                except urllib.error.HTTPError as e:
-                    loc = e.headers.get("Location")
-                    if not loc:
-                        return cur
-                    cur = urllib.parse.urljoin(cur, loc)
-                except (urllib.error.URLError, OSError):
+        for _ in range(5):
+            if not is_public_http_url(cur):
+                raise ValueError("下载跳转地址不允许访问")
+            req = urllib.request.Request(cur, headers=dict(headers or {}))
+            req.add_header("User-Agent", UA_DESKTOP)
+            try:
+                with opener.open(req, timeout=20) as r:
+                    r.read(0)
                     return cur
-        except Exception:  # noqa: BLE001
-            pass
+            except urllib.error.HTTPError as e:
+                loc = e.headers.get("Location")
+                if not loc:
+                    return cur
+                next_url = urllib.parse.urljoin(cur, loc)
+                if not is_public_http_url(next_url):
+                    raise ValueError("下载跳转地址不允许访问")
+                cur = next_url
+            except (urllib.error.URLError, OSError):
+                return cur
         return cur
 
     def handle_download(self, qs):
-        key = (qs.get("platform") or [""])[0]
+        ticket = (qs.get("ticket") or [""])[0].strip()
+        entry = get_download_ticket(ticket)
+        if entry is None:
+            self.send_json({"error": "下载凭证无效或已过期,请重新解析后再下载"}, 401)
+            return
+        key = entry["platform"]
         mod = platforms.get(key)
         if mod is None:
             self.send_json({"error": "未知平台:%s" % key}, 400)
             return
-        try:
-            params = json.loads((qs.get("params") or ["{}"])[0])
-        except ValueError:
-            params = {}
-        if not isinstance(params, dict):
-            params = {}
         mode = (qs.get("mode") or ["relay"])[0]
-        # 前端传入的 SESSDATA 覆盖(仅 B站使用)
-        sess = (qs.get("sessdata") or [""])[0].strip() or server_credential("sessdata")
-        if sess and not params.get("sessdata"):
-            params["sessdata"] = sess
+        if mode not in ("relay", "redirect"):
+            self.send_json({"error": "未知下载模式:%s" % mode}, 400)
+            return
+        params = entry["params"]
+        qn_raw = (qs.get("qn") or [""])[0].strip()
+        if qn_raw and key == "bilibili":
+            try:
+                qn = int(qn_raw)
+            except ValueError:
+                self.send_json({"error": "无效的清晰度参数"}, 400)
+                return
+            if qn not in entry["allowed_qn"]:
+                self.send_json({"error": "清晰度不在当前视频的可选范围内"}, 400)
+                return
+            params["qn"] = qn
 
         try:
             urls = mod.relay_urls(params)
@@ -235,6 +348,10 @@ class Handler(BaseHTTPRequestHandler):
         if not urls:
             self.send_json({"error": "未获取到下载地址"}, 422)
             return
+        for u in urls:
+            if not isinstance(u, str) or not is_public_http_url(u):
+                self.send_json({"error": "下载地址无效或指向非公网主机"}, 422)
+                return
 
         try:
             name = mod.filename(params)
@@ -251,7 +368,11 @@ class Handler(BaseHTTPRequestHandler):
         # 中间跳 302 常不带 ACAO,浏览器 fetch 会在跳转处被 CORS 拦截,
         # 故服务端先解析到最终 CDN 地址,让浏览器只面对单跳。
         if mode == "redirect" and len(urls) == 1:
-            target = self.resolve_final_url(urls[0], headers)
+            try:
+                target = self.resolve_final_url(urls[0], headers)
+            except ValueError as e:
+                self.send_json({"error": str(e)}, 422)
+                return
             self.send_response(302)
             self.send_header("Location", target)
             self.send_header("Content-Length", "0")
@@ -274,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
                 attempts = 2 if idx == 0 else 1   # 首段瞬态错误重试一次
                 for _ in range(attempts):
                     try:
-                        up = urllib.request.urlopen(req, timeout=30)
+                        up = safe_urlopen(req, timeout=30)
                         head = up.read(64 * 1024)
                         if not head:
                             up.close()

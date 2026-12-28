@@ -418,7 +418,7 @@
   var DETECT = [
     [/weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview|finder-preview\/pages\/sph\?id=/, "weixin"],
     [/v\.douyin\.com\/|douyin\.com\/video\/|iesdouyin\.com\/share\/video\//, "douyin"],
-    [/v\.kuaishou\.com\/|chenzhongtech\.com\/fw\/photo\//, "kuaishou"],
+    [/v\.kuaishou\.com\/|chenzhongtech\.com\/fw\/(?:photo|long-video)\//, "kuaishou"],
     [/m\.toutiao\.com\/is\/|(?:m\.|www\.)toutiao\.com\/video\//, "toutiao"],
     [/b23\.tv\/|bilibili\.com\/video\//, "bilibili"]
   ];
@@ -711,21 +711,15 @@
   }
 
   // ---------- 下载 ----------
-  function buildParams() {
-    var p = JSON.parse(JSON.stringify(current.downloadParams || {}));
-    if (current.platform === "bilibili") {
-      var qn = parseInt($("qualitySel").value, 10);
-      if (qn) p.qn = qn;
-    }
-    return p;
-  }
   function downloadUrl(mode) {
     var qs = new URLSearchParams({
-      platform: current.platform,
-      params: JSON.stringify(buildParams()),
-      mode: mode,
-      sessdata: localStorage.getItem("vh_bili_sessdata") || ""
+      ticket: current.downloadTicket || "",
+      mode: mode
     });
+    if (current.platform === "bilibili") {
+      var qn = parseInt($("qualitySel").value, 10);
+      if (qn) qs.set("qn", String(qn));
+    }
     return "/api/download?" + qs.toString();
   }
   // 统一下载:fetch 流式收 blob 强制保存(避免浏览器播放器/JSON 错误页);

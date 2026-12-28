@@ -20,7 +20,7 @@ from .common import UA_MOBILE, TIMEOUT, http_get, sanitize_filename
 KEY = "toutiao"
 NAME = "头条"
 
-SHORT_LINK_RE = re.compile(r"https?://m\.toutiao\.com/is/[A-Za-z0-9]+/?")
+SHORT_LINK_RE = re.compile(r"https?://m\.toutiao\.com/is/[A-Za-z0-9_\-]+/?")
 VIDEO_PAGE_RE = re.compile(r"(?:m\.|www\.)toutiao\.com/video/(\d+)")
 RENDER_DATA_RE = re.compile(
     r'<script id="RENDER_DATA" type="application/json">([\s\S]*?)</script>')
