@@ -311,6 +311,16 @@
   }
   .btn-direct:hover { border-color: var(--accent1); color: var(--accent1); }
   .dl-status { margin-top: 10px; font-size: 12.5px; color: var(--muted); text-align: center; min-height: 16px; }
+  .dl-progress {
+    margin-top: 10px; height: 6px; overflow: hidden; border-radius: 999px;
+    background: var(--border); display: none;
+  }
+  .dl-progress.show { display: block; }
+  .dl-progress-fill {
+    width: 0%; height: 100%; border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent1), var(--accent2));
+    transition: width .12s linear;
+  }
 </style>
 </head>
 <body>
@@ -373,6 +383,9 @@
         下载
       </button>
       <button class="btn-direct" id="btnDirect">直链</button>
+    </div>
+    <div class="dl-progress" id="dlProgress" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100">
+      <div class="dl-progress-fill" id="dlProgressFill"></div>
     </div>
     <div class="dl-status" id="dlStatus" role="status"></div>
   </div>
@@ -673,6 +686,8 @@
       current = null;
       var warn = /Cookie|SESSDATA|图集|直播|开发中|不是.*视频|不支持/.test(d.error);
       showNotice(warn ? "warn" : "error", esc(d.error));
+      $("dlProgress").className = "dl-progress";
+      $("dlStatus").textContent = "";
       return;
     }
     if (!d.isVideo) {
@@ -684,6 +699,7 @@
         $("optsRow").className = "opts";
         $("actionsRow").style.display = "none";
         $("dlStatus").textContent = "";
+        $("dlProgress").className = "dl-progress";
         $("result").classList.add("show");
       }
       return;
@@ -693,7 +709,9 @@
     renderOpts(d);
     $("actionsRow").style.display = "";
     $("dlStatus").textContent = "";
+    $("dlProgress").className = "dl-progress";
     $("result").classList.add("show");
+    refreshSize();
   }
 
   var STAT_SVG = {
@@ -710,6 +728,7 @@
     $("author").textContent = d.author || "未知作者";
     var items = [];
     if (d.durationMs) items.push([STAT_SVG.clock, fmtDuration(d.durationMs)]);
+    if (d.sizeMB) items.push([STAT_SVG.eye, "大小 " + fmtSize(d.sizeMB * 1048576)]);
     (d.stats || []).forEach(function (s) {
       var i = s.indexOf(" ");
       var label = i > 0 ? s.slice(0, i) : "";
@@ -726,6 +745,31 @@
     } else {
       cover.style.display = "none";
     }
+  }
+
+  function fmtSize(bytes) {
+    if (!bytes) return "";
+    var mb = bytes / 1048576;
+    return mb >= 1 ? mb.toFixed(1) + " MB" : Math.round(bytes / 1024) + " KB";
+  }
+
+  function refreshSize() {
+    if (!current || !current.downloadTicket) return;
+    var ticket = current.downloadTicket;
+    var qs = new URLSearchParams({ ticket: current.downloadTicket });
+    if (current.platform === "bilibili") {
+      var qn = parseInt($("qualitySel").value, 10);
+      if (qn) qs.set("qn", String(qn));
+    }
+    fetch("/api/size?" + qs.toString()).then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (d) {
+      if (d && d.size > 0 && current && current.downloadTicket === ticket) {
+        current.sizeBytes = d.size;
+        current.sizeMB = d.size / 1048576;
+        renderMeta(current, true);
+      }
+    }).catch(function () {});
   }
 
   function renderOpts(d) {
@@ -775,11 +819,22 @@
     }
     return "/api/download?" + qs.toString();
   }
-  // 统一下载:fetch 流式收 blob 强制保存(避免浏览器播放器/JSON 错误页);
-  // 直连失败自动回退中转;失败时展示服务端中文错误
   function setStatus(t) { $("dlStatus").textContent = t; }
+  function setProgress(percent) {
+    var p = Math.max(0, Math.min(100, percent));
+    $("dlProgress").className = "dl-progress" + (p > 0 ? " show" : "");
+    $("dlProgressFill").style.width = p.toFixed(1) + "%";
+    $("dlProgress").setAttribute("aria-valuenow", String(Math.round(p)));
+  }
+  function isIOS() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
   function downloadFile(mode, btn) {
     var chunks = [], received = 0;
+    var total = current.sizeBytes || 0;
+    $("dlProgress").className = "dl-progress show";
+    setProgress(0);
     setStatus(mode === "redirect" ? "连接中…" : "下载已开始…");
     return fetch(downloadUrl(mode)).then(function (resp) {
       if (!resp.ok) {
@@ -789,13 +844,21 @@
           throw new Error("HTTP " + resp.status);
         });
       }
+      var contentLength = parseInt(resp.headers.get("Content-Length") || "0", 10);
+      if (contentLength > 0) total = contentLength;
+      $("dlProgress").className = "dl-progress show";
+      setProgress(0);
       var reader = resp.body.getReader();
       var pump = function () {
         return reader.read().then(function (r) {
           if (r.done) return;
           chunks.push(r.value);
           received += r.value.length;
-          setStatus("下载中 " + (received / 1048576).toFixed(1) + " MB");
+          var percent = total > 0 ? (received / total) * 100 : 0;
+          setProgress(percent);
+          setStatus("下载中 " + (received / 1048576).toFixed(1) + " MB"
+            + (total > 0 ? " / " + (total / 1048576).toFixed(1) + " MB" : "")
+            + (percent > 0 ? " · " + percent.toFixed(1) + "%" : ""));
           return pump();
         });
       };
@@ -809,7 +872,8 @@
       a.click();
       a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
-      setStatus("下载完成");
+      setProgress(100);
+      setStatus(isIOS() ? "已生成文件，保存位置：iPhone「文件」App →「下载」目录（不会自动进入相册）" : "下载完成");
     }).catch(function (e) {
       if (mode === "redirect") {
         setStatus("直连失败,改用中转…");
@@ -817,11 +881,13 @@
       }
       showNotice("error", esc(e.message || String(e)));
       setStatus("");
+      $("dlProgress").className = "dl-progress";
     }).then(function () {
       btn.disabled = false;
       setTimeout(function () {
         if ($("dlStatus").textContent === "下载已开始…"
-          || $("dlStatus").textContent === "下载中 0.0 MB") {
+          || $("dlStatus").textContent === "下载中 0.0 MB"
+          || $("dlStatus").textContent === "连接中…") {
           $("dlStatus").textContent = "";
         }
       }, 6000);
@@ -862,6 +928,9 @@
   $("pageSel").addEventListener("change", function (e) {
     var p = parseInt(e.target.value, 10);
     if (p) doParse(p);
+  });
+  $("qualitySel").addEventListener("change", function () {
+    refreshSize();
   });
 })();
 </script>

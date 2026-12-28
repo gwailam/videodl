@@ -73,6 +73,7 @@ docker-compose.yml     # Compose 部署配置
 |---|---|
 | `POST /api/parse` | `{"url", "p"?, "cookie"?, "sessdata"?}` → 解析结果（含 `platform`、`downloadTicket`） |
 | `GET /api/download` | `?ticket=&mode=relay\|redirect&qn=` → 下载（`qn` 仅 B站可选） |
+| `GET /api/size` | `?ticket=&qn=?` → 探测下载文件大小（失败时返回 0） |
 | `GET /api/config` | 服务端凭证配置状态 |
 
 `mode=relay` 由服务器中转下载，B站多分段会自动按序拼接；`mode=redirect` 返回 302 直连 CDN（仅单段地址）。
@@ -87,6 +88,8 @@ docker-compose.yml     # Compose 部署配置
 - 中转模式会消耗服务器带宽；直连模式依赖 CDN 的跨域响应，失败时前端会自动回退中转。
 - 小红书图文笔记暂不支持下载；需要登录的受限内容也可能无法解析。
 - 直链有时效，过期后重新解析即可；平台页面结构变化时，对应平台模块可能需要更新。
+- 页面解析后会探测文件大小并显示下载进度条；探测失败时下载仍可正常进行。
+- iPhone/iPad 浏览器通过 Blob 下载的文件通常保存在「文件」App →「下载」目录，不会自动进入相册。
 
 ## 常见问题
 

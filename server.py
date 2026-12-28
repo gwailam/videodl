@@ -11,6 +11,7 @@
 API:
   POST /api/parse   {"url", "p"?, "cookie"?, "sessdata"?} → 解析结果
   GET  /api/download?ticket=&mode=relay|redirect&qn=?
+  GET  /api/size?ticket=&qn=?  → 探测下载文件大小
   GET  /api/config  → 服务端凭证配置状态
 
 凭证(config.json 或环境变量,前端传入优先):
@@ -250,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif path == "/api/download":
             self.handle_download(qs)
+        elif path == "/api/size":
+            self.handle_size(qs)
         else:
             self.serve_static(path.lstrip("/"))
 
@@ -455,6 +458,77 @@ class Handler(BaseHTTPRequestHandler):
             self.log_message("上游下载异常: %s", e)
             if not sent:
                 self.send_json({"error": "上游连接失败,请重试:%s" % e}, 502)
+
+    def handle_size(self, qs):
+        """返回下载文件大小;探测失败时返回 0,不影响正常下载。"""
+        ticket = (qs.get("ticket") or [""])[0].strip()
+        entry = get_download_ticket(ticket)
+        if entry is None:
+            self.send_json({"error": "下载凭证无效或已过期,请重新解析后再下载"}, 401)
+            return
+        key = entry["platform"]
+        mod = platforms.get(key)
+        if mod is None:
+            self.send_json({"error": "未知平台:%s" % key}, 400)
+            return
+        params = entry["params"]
+        qn_raw = (qs.get("qn") or [""])[0].strip()
+        if qn_raw and key == "bilibili":
+            try:
+                qn = int(qn_raw)
+            except ValueError:
+                self.send_json({"error": "无效的清晰度参数"}, 400)
+                return
+            if qn not in entry["allowed_qn"]:
+                self.send_json({"error": "清晰度不在当前视频的可选范围内"}, 400)
+                return
+            params["qn"] = qn
+
+        try:
+            urls = mod.relay_urls(params)
+        except ValueError as e:
+            self.send_json({"error": str(e)}, 422)
+            return
+        except Exception as e:  # noqa: BLE001
+            self.send_json({"error": "大小探测准备失败:%s" % e}, 500)
+            return
+        if not urls:
+            self.send_json({"error": "未获取到下载地址"}, 422)
+            return
+        for u in urls:
+            if not isinstance(u, str) or not is_public_http_url(u):
+                self.send_json({"error": "下载地址无效或指向非公网主机"}, 422)
+                return
+        headers = {}
+        try:
+            headers = mod.relay_headers(params) or {}
+        except Exception:  # noqa: BLE001
+            headers = {}
+
+        size = 0
+        for u in urls:
+            req = urllib.request.Request(u)
+            req.add_header("User-Agent", UA_DESKTOP)
+            req.add_header("Range", "bytes=0-0")
+            for k, v in headers.items():
+                req.add_header(k, v)
+            try:
+                with safe_urlopen(req, timeout=12) as up:
+                    ctype = (up.headers.get("Content-Type") or "").lower()
+                    crange = up.headers.get("Content-Range") or ""
+                    clen = up.headers.get("Content-Length") or ""
+                    if "video" not in ctype and not crange and not clen:
+                        continue
+                    if crange and "/" in crange:
+                        total = crange.rsplit("/", 1)[-1].strip()
+                        if total.isdigit():
+                            size += int(total)
+                    elif clen.isdigit():
+                        size += int(clen)
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError,
+                    ValueError):
+                continue
+        self.send_json({"size": size, "sizeMB": round(size / 1048576, 1) if size else 0})
 
 
 def main():
