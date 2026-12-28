@@ -70,7 +70,9 @@ Content-Type: application/json
 ```
 
 The response contains `taskId` and `pollPath`. Poll with the Bearer key every 2–5 seconds until `status`
-is `ready` or `failed`. `progressBytes` shows how many bytes the server has downloaded so far:
+is `ready` or `failed`. `progressBytes` shows how many bytes the server has downloaded so far.
+While waiting, report progress to the user every 30 seconds using the template below; do not spam a
+message on every poll:
 
 ```http
 GET {VIDEODL_API_BASE}{pollPath}
@@ -132,7 +134,60 @@ Download tickets expire after `downloadExpiresIn` seconds (normally one hour). R
 
 ## Response guidance
 
-- Unsupported platform: reply briefly with `暂不支持该平台`.
-- Supported and downloadable: return the platform, title/author metadata, and the saved filename; perform the download with the authenticated endpoint rather than returning a raw CDN address.
-- Supported but not downloadable: explain that the platform is supported but the specific content cannot be downloaded.
-- Never claim a download succeeded until the binary response has been saved successfully.
+Use these response templates consistently:
+
+- Unsupported platform:
+
+  ```text
+  暂不支持该平台。目前支持：视频号、抖音、快手、头条、B站、小红书。
+  ```
+
+- Supported but content is not downloadable:
+
+  ```text
+  已识别平台：{platformName}
+  暂不支持下载该内容：{reason}
+  ```
+
+- Supported and downloading:
+
+  ```text
+  已识别平台：{platformName}
+  视频标题：{title}
+  作者：{author}
+  时长：{durationText}
+  清晰度：{quality}
+  下载任务已创建（{taskId}），正在下载。
+  ```
+
+- Progress report during polling (emit at most once every 30 seconds):
+
+  ```text
+  下载进行中：{platformName}《{title}》
+  已下载：{progressMB} MB / {totalMB} MB（{percent}%）
+  当前状态：{status}
+  ```
+
+  When total size is not available, omit the percentage and total MB.
+
+- Download complete:
+
+  ```text
+  下载完成：{platformName}
+  视频标题：{title}
+  作者：{author}
+  时长：{durationText}
+  清晰度：{quality}
+  文件名：{downloadFilename}
+  文件大小：{sizeMB} MB
+  ```
+
+- Download failed:
+
+  ```text
+  下载失败：{platformName}
+  原因：{error}
+  ```
+
+Perform downloads through the authenticated Agent API rather than returning raw CDN addresses. Never claim a
+download succeeded until the saved file size matches `sizeBytes`.
