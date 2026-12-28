@@ -1,7 +1,7 @@
 # 好看 · 多平台视频下载
 
 粘贴任意平台链接或分享口令,**自动识别平台**并解析下载:
-视频号 / 抖音 / 快手 / 头条 / B站。
+视频号 / 抖音 / 快手 / 头条 / B站 / 小红书。
 
 纯 Python 标准库实现,零依赖。
 
@@ -27,6 +27,7 @@ platforms/
   kuaishou.py          # 快手:INIT_STATE(键混淆、值明文)
   toutiao.py           # 头条:RENDER_DATA + 预签名 VOD 凭证
   bilibili.py          # B站:view/playurl API,html5 混流 MP4,分P/多清晰度
+  xiaohongshu.py       # 小红书:笔记页 __INITIAL_STATE__,H.264/H.265 MP4 直链
 ```
 
 新增平台:在 `platforms/` 写一个模块(实现 `detect/parse/relay_urls/filename`,

@@ -5,7 +5,7 @@
 启动:python3 server.py [--port 8420]
 浏览器打开 http://127.0.0.1:8420
 
-粘贴任意平台链接自动识别:视频号 / 抖音 / 快手 / 头条 / B站。
+粘贴任意平台链接自动识别:视频号 / 抖音 / 快手 / 头条 / B站 / 小红书。
 平台逻辑位于 platforms/ 模块,本文件只负责 HTTP 层与分发。
 
 API:
@@ -120,6 +120,20 @@ def _ticket_params(mod, result, opts):
     params = {"url": url, "title": str(dp.get("title") or "")[:256]}
     if dp.get("id") is not None:
         params["id"] = str(dp.get("id"))[:256]
+    if mod.KEY == "xiaohongshu":
+        backups = []
+        raw_backups = dp.get("backupUrls") or []
+        if isinstance(raw_backups, list):
+            for item in raw_backups[:8]:
+                if not isinstance(item, str):
+                    continue
+                try:
+                    p = urllib.parse.urlsplit(item.strip())
+                except ValueError:
+                    continue
+                if p.scheme.lower() in ("http", "https") and p.hostname:
+                    backups.append(item.strip())
+        params["backupUrls"] = backups
     return params, set()
 
 
@@ -252,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
         mod = platforms.detect(text)
         if mod is None:
             self.send_json(
-                {"error": "未识别的链接平台,支持:视频号 / 抖音 / 快手 / 头条 / B站"}, 422)
+                {"error": "未识别的链接平台,支持:视频号 / 抖音 / 快手 / 头条 / B站 / 小红书"}, 422)
             return
         opts = {
             "cookie": str(body.get("cookie") or ""),

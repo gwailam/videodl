@@ -11,9 +11,9 @@
   relay_headers(params)->dict 可选,中转下载附加请求头
 """
 
-from . import bilibili, douyin, kuaishou, toutiao, weixin
+from . import bilibili, douyin, kuaishou, toutiao, weixin, xiaohongshu
 
-PLATFORMS = [weixin, douyin, kuaishou, toutiao, bilibili]
+PLATFORMS = [weixin, douyin, kuaishou, toutiao, bilibili, xiaohongshu]
 
 _BY_KEY = {m.KEY: m for m in PLATFORMS}
 
