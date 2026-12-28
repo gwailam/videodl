@@ -9,6 +9,8 @@ services:
       # 可选:服务端凭证(网页设置面板粘贴的值优先于这里)
       YUANBAO_COOKIE: ""
       BILI_SESSDATA: ""
+      # Agent API 鉴权密钥(至少 16 位,请使用随机长字符串)
+      VIDEODL_AGENT_API_KEY: ""
     # 可选:用配置文件代替环境变量
     # volumes:
     #   - ./config.json:/app/config.json:ro

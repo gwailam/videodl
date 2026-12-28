@@ -14,6 +14,7 @@
 - B站支持清晰度切换和分P；小红书优先选择 H.264 MP4，并在主地址失效时切换备用 CDN
 - 下载接口只接受服务端签发的临时凭证，拒绝客户端自行指定上游 URL
 - 上游地址和重定向限制为公网 HTTP(S)，拒绝 `file://` 和本地/内网目标
+- Agent API 使用 Bearer API Key 鉴权，提供标准化平台识别与下载入口
 
 ## 快速开始
 
@@ -50,6 +51,8 @@ platforms/
   toutiao.py           # 头条：RENDER_DATA + 预签名 VOD 凭证
   bilibili.py          # B站：view/playurl API、html5 混流 MP4、分P/多清晰度
   xiaohongshu.py       # 小红书：xhslink 短链、xiaohongshu.com/rednote.com 笔记页
+skills/
+  videodl-agent/       # 可直接交给 AI Agent 的 API 使用技能
 Dockerfile             # 容器镜像构建
 docker-compose.yml     # Compose 部署配置
 ```
@@ -67,6 +70,15 @@ docker-compose.yml     # Compose 部署配置
 
 网页设置面板中粘贴的值存于浏览器 localStorage，优先于服务端配置。小红书公开笔记通常无需 Cookie；需要登录的受限笔记当前版本未提供 Cookie 配置。
 
+Agent API 需要单独配置鉴权密钥（至少 16 位），环境变量优先于 `config.json`：
+
+| 配置方式 | 键名 |
+|---|---|
+| 环境变量 | `VIDEODL_AGENT_API_KEY` |
+| `config.json` | `agent_api_key` |
+
+推荐用随机长字符串作为密钥，不要提交真实密钥到仓库。未配置密钥时 Agent API 返回 `auth_not_configured`，不会开放匿名访问。
+
 ## API
 
 | 端点 | 说明 |
@@ -80,6 +92,23 @@ docker-compose.yml     # Compose 部署配置
 
 `downloadTicket` 由服务端在解析成功后签发（1 小时内有效），下载接口只接受凭证对应的上游地址，
 拒绝客户端自行传入 URL；上游及重定向只能访问公网 HTTP(S) 主机。
+
+## Agent API
+
+供 AI Agent 使用的独立接口，全部要求 `Authorization: Bearer <VIDEODL_AGENT_API_KEY>`：
+
+| 端点 | 说明 |
+|---|---|
+| `POST /api/agent/parse` | `{"url", "p"?}` → 平台识别、支持状态和受鉴权保护的下载入口 |
+| `GET /api/agent/download?ticket=&mode=relay&qn=` | 下载已解析的视频（仅 `relay` 中转模式） |
+
+解析成功且内容可下载时，响应包含 `platform`、`platformName`、`title`、`author`、`downloadable`、
+`downloadUrlPath`、`downloadFilename`、`downloadExpiresIn` 和 `downloadTicket`；Agent 不应直接获取平台 CDN 地址。
+未识别平台返回 `supported: false` 与 `code: "unsupported_platform"`；平台已识别但内容不支持时返回
+`code: "unsupported_content"`。鉴权失败返回 HTTP 401，密钥未配置返回 HTTP 503。
+
+仓库中的 `skills/videodl-agent/SKILL.md` 可直接交给 Agent 学习如何使用该接口；运行环境需提供
+`VIDEODL_API_BASE` 与 `VIDEODL_API_KEY`，不要将真实部署地址或密钥写进仓库。
 
 ## 安全与使用提示
 

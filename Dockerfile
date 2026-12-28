@@ -5,6 +5,7 @@ WORKDIR /app
 COPY server.py ./
 COPY platforms/ platforms/
 COPY static/ static/
+COPY skills/ skills/
 
 RUN useradd -m -u 10001 appuser \
  && chown -R appuser:appuser /app

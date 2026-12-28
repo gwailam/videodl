@@ -14,12 +14,18 @@ API:
   GET  /api/size?ticket=&qn=?  → 探测下载文件大小
   GET  /api/config  → 服务端凭证配置状态
 
+Agent API(需 Bearer 鉴权):
+  POST /api/agent/parse     {"url", "p"?} → 平台识别与下载凭证
+  GET  /api/agent/download?ticket=&qn=?  → 中转下载(仅 relay)
+
 凭证(config.json 或环境变量,前端传入优先):
   yuanbao_cookie / YUANBAO_COOKIE   视频号元宝 Cookie
   sessdata      / BILI_SESSDATA     B站 SESSDATA(解锁 1080P+)
+  agent_api_key / VIDEODL_AGENT_API_KEY  Agent API 鉴权密钥(至少 16 位)
 """
 
 import argparse
+import hmac
 import json
 import os
 import re
@@ -75,6 +81,15 @@ def server_credential(kind):
         return (os.environ.get("BILI_SESSDATA", "").strip()
                 or str(cfg.get("sessdata", "") or "").strip())
     return ""
+
+
+def agent_api_key():
+    """环境变量优先于 config.json；未配置或过短时拒绝 Agent API 访问。"""
+    key = os.environ.get("VIDEODL_AGENT_API_KEY", "").strip()
+    if not key:
+        cfg = load_config()
+        key = str(cfg.get("agent_api_key", "") or "").strip()
+    return key if len(key) >= 16 else ""
 
 
 def _ticket_params(mod, result, opts):
@@ -235,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
 
     def do_GET(self):
@@ -253,27 +268,78 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_download(qs)
         elif path == "/api/size":
             self.handle_size(qs)
+        elif path == "/api/agent/download":
+            if not self.require_agent_auth():
+                return
+            mode = (qs.get("mode") or ["relay"])[0]
+            if mode != "relay":
+                self.send_agent_error("invalid_request", "Agent 下载仅支持 relay 模式", 400)
+                return
+            self.handle_download(qs, agent=True)
         else:
             self.serve_static(path.lstrip("/"))
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path != "/api/parse":
-            self.send_json({"error": "未知路径"}, 404)
+        if parsed.path == "/api/parse":
+            self.handle_parse(self.read_json_body(), agent=False)
             return
-        body = self.read_json_body()
+        if parsed.path == "/api/agent/parse":
+            if not self.require_agent_auth():
+                return
+            self.handle_parse(self.read_json_body(), agent=True)
+            return
+        self.send_json({"error": "未知路径"}, 404)
+
+    def require_agent_auth(self):
+        key = agent_api_key()
+        if not key:
+            self.send_json({
+                "ok": False, "code": "auth_not_configured",
+                "error": "Agent API 未配置鉴权密钥(至少 16 位)",
+            }, 503)
+            return False
+        auth = self.headers.get("Authorization") or ""
+        parts = auth.strip().split(None, 1)
+        supplied = parts[1].strip() if len(parts) == 2 and parts[0].lower() == "bearer" else ""
+        if not supplied or not hmac.compare_digest(
+                supplied.encode("utf-8"), key.encode("utf-8")):
+            self.send_json({
+                "ok": False, "code": "unauthorized",
+                "error": "API Key 缺失或无效",
+            }, 401)
+            return False
+        return True
+
+    def send_agent_error(self, code, message, status):
+        self.send_json({"ok": False, "code": code, "error": message}, status)
+
+    def handle_parse(self, body, agent=False):
         text = str(body.get("url") or "").strip()
         if not text:
-            self.send_json({"error": "请输入链接或分享口令"}, 400)
+            if agent:
+                self.send_json({
+                    "ok": False, "code": "invalid_request",
+                    "error": "请输入链接或分享口令",
+                }, 400)
+            else:
+                self.send_json({"error": "请输入链接或分享口令"}, 400)
             return
         mod = platforms.detect(text)
         if mod is None:
-            self.send_json(
-                {"error": "未识别的链接平台,支持:视频号 / 抖音 / 快手 / 头条 / B站 / 小红书"}, 422)
+            if agent:
+                self.send_json({
+                    "ok": True, "supported": False, "code": "unsupported_platform",
+                    "error": "暂不支持该平台",
+                    "supportedPlatforms": [m.NAME for m in platforms.PLATFORMS],
+                })
+            else:
+                self.send_json(
+                    {"error": "未识别的链接平台,支持:视频号 / 抖音 / 快手 / 头条 / B站 / 小红书"}, 422)
             return
         opts = {
-            "cookie": str(body.get("cookie") or ""),
-            "sessdata": str(body.get("sessdata") or ""),
+            "cookie": "" if agent else str(body.get("cookie") or ""),
+            "sessdata": "" if agent else str(body.get("sessdata") or ""),
             "p": body.get("p"),
             "server_cookie": server_credential("yuanbao"),
             "server_sessdata": server_credential("sessdata"),
@@ -282,16 +348,52 @@ class Handler(BaseHTTPRequestHandler):
             result = mod.parse(text, opts)
             ticket = create_download_ticket(mod, result, opts)
         except ValueError as e:
-            self.send_json({"error": str(e)}, 422)
+            if agent:
+                self.send_json({
+                    "ok": False, "code": "parse_failed", "error": str(e),
+                }, 422)
+            else:
+                self.send_json({"error": str(e)}, 422)
             return
         except Exception as e:  # noqa: BLE001
-            self.send_json({"error": "解析出错:%s" % e}, 500)
+            if agent:
+                self.send_json({
+                    "ok": False, "code": "internal_error",
+                    "error": "解析出错:%s" % e,
+                }, 500)
+            else:
+                self.send_json({"error": "解析出错:%s" % e}, 500)
             return
         result.setdefault("platform", mod.KEY)
         result.setdefault("platformName", mod.NAME)
         if ticket:
             result["downloadTicket"] = ticket
         result.pop("downloadParams", None)
+        if agent:
+            # Agent 只拿服务端受鉴权的下载入口,不暴露平台原始 CDN 地址。
+            result.pop("videoUrl", None)
+            result.pop("backupUrls", None)
+            result["ok"] = True
+            result["supported"] = True
+            if result.get("isVideo") and ticket:
+                entry = get_download_ticket(ticket)
+                try:
+                    filename = mod.filename(entry["params"]) + ".mp4"
+                except Exception:  # noqa: BLE001
+                    filename = "%s_video.mp4" % mod.KEY
+                result.update({
+                    "downloadable": True,
+                    "downloadUrlPath": "/api/agent/download?" + urllib.parse.urlencode({
+                        "ticket": ticket, "mode": "relay",
+                    }),
+                    "downloadFilename": filename,
+                    "downloadExpiresIn": DOWNLOAD_TICKET_TTL,
+                })
+            else:
+                result.update({
+                    "downloadable": False, "code": "unsupported_content",
+                    "error": result.get("reason") or "该内容暂不支持下载",
+                })
         self.send_json(result)
 
     # ---------- 下载 ----------
@@ -326,20 +428,26 @@ class Handler(BaseHTTPRequestHandler):
                 return cur
         return cur
 
-    def handle_download(self, qs):
+    def handle_download(self, qs, agent=False):
+        def fail(code, message, status):
+            if agent:
+                self.send_agent_error(code, message, status)
+            else:
+                self.send_json({"error": message}, status)
+
         ticket = (qs.get("ticket") or [""])[0].strip()
         entry = get_download_ticket(ticket)
         if entry is None:
-            self.send_json({"error": "下载凭证无效或已过期,请重新解析后再下载"}, 401)
+            fail("ticket_invalid", "下载凭证无效或已过期,请重新解析后再下载", 401)
             return
         key = entry["platform"]
         mod = platforms.get(key)
         if mod is None:
-            self.send_json({"error": "未知平台:%s" % key}, 400)
+            fail("invalid_request", "未知平台:%s" % key, 400)
             return
         mode = (qs.get("mode") or ["relay"])[0]
         if mode not in ("relay", "redirect"):
-            self.send_json({"error": "未知下载模式:%s" % mode}, 400)
+            fail("invalid_request", "未知下载模式:%s" % mode, 400)
             return
         params = entry["params"]
         qn_raw = (qs.get("qn") or [""])[0].strip()
@@ -347,27 +455,27 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 qn = int(qn_raw)
             except ValueError:
-                self.send_json({"error": "无效的清晰度参数"}, 400)
+                fail("invalid_request", "无效的清晰度参数", 400)
                 return
             if qn not in entry["allowed_qn"]:
-                self.send_json({"error": "清晰度不在当前视频的可选范围内"}, 400)
+                fail("invalid_request", "清晰度不在当前视频的可选范围内", 400)
                 return
             params["qn"] = qn
 
         try:
             urls = mod.relay_urls(params)
         except ValueError as e:
-            self.send_json({"error": str(e)}, 422)
+            fail("download_unavailable", str(e), 422)
             return
         except Exception as e:  # noqa: BLE001
-            self.send_json({"error": "下载准备失败:%s" % e}, 500)
+            fail("internal_error", "下载准备失败:%s" % e, 500)
             return
         if not urls:
-            self.send_json({"error": "未获取到下载地址"}, 422)
+            fail("download_unavailable", "未获取到下载地址", 422)
             return
         for u in urls:
             if not isinstance(u, str) or not is_public_http_url(u):
-                self.send_json({"error": "下载地址无效或指向非公网主机"}, 422)
+                fail("download_unavailable", "下载地址无效或指向非公网主机", 422)
                 return
 
         try:
@@ -388,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 target = self.resolve_final_url(urls[0], headers)
             except ValueError as e:
-                self.send_json({"error": str(e)}, 422)
+                fail("download_unavailable", str(e), 422)
                 return
             self.send_response(302)
             self.send_header("Location", target)
@@ -453,11 +561,11 @@ class Handler(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             self.log_message("上游下载错误: %s", e.code)
             if not sent:
-                self.send_json({"error": "下载链接已失效(%s),重新解析后再试" % e.code}, 502)
+                fail("download_failed", "下载链接已失效(%s),重新解析后再试" % e.code, 502)
         except (urllib.error.URLError, OSError) as e:
             self.log_message("上游下载异常: %s", e)
             if not sent:
-                self.send_json({"error": "上游连接失败,请重试:%s" % e}, 502)
+                fail("download_failed", "上游连接失败,请重试:%s" % e, 502)
 
     def handle_size(self, qs):
         """返回下载文件大小;探测失败时返回 0,不影响正常下载。"""
