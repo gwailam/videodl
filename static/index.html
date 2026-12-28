@@ -78,6 +78,7 @@
     color: var(--text); font-size: 15px; padding: 10px 12px;
   }
   .searchbar input::placeholder { color: var(--muted); }
+  .parse-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
   .clear-btn {
     border: none; background: transparent; color: var(--muted); cursor: pointer;
     width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
@@ -234,6 +235,7 @@
     .header-actions { gap: 5px; }
     .gh-link { padding: 4px 7px; font-size: 11px; }
     .gh-link svg { width: 13px; height: 13px; }
+    .parse-actions { gap: 6px; }
     .gear-btn { width: 28px; height: 28px; border-radius: 8px; }
     .searchbar { gap: 6px; padding: 5px; }
     .searchbar input { padding: 10px; }
@@ -342,10 +344,6 @@
         <span id="ghStarCount">0</span>
       </span>
       </a>
-      <button class="gear-btn" id="btnGear" title="设置" aria-label="设置" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 .1-1 7.6 7.6 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.7l-2-3.4a.5.5 0 0 0-.6-.2l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.4a.5.5 0 0 0 .1.7L4.5 11a7.6 7.6 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.7l2 3.4a.5.5 0 0 0 .6.2l2.5-1a7.3 7.3 0 0 0 1.7 1l.4 2.6a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.6a7.3 7.3 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.4a.5.5 0 0 0-.1-.7zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/></svg>
-        <span class="dot" id="cookieDot"></span>
-      </button>
     </div>
   </header>
 
@@ -357,7 +355,13 @@
     <button class="clear-btn" id="btnClearInput" aria-label="清除" hidden>
       <svg viewBox="0 0 24 24"><path d="M8.6 7.2L12 10.6l3.4-3.4 1.4 1.4-3.4 3.4 3.4 3.4-1.4 1.4-3.4-3.4-3.4 3.4-1.4-1.4 3.4-3.4-3.4-3.4z"/></svg>
     </button>
-    <button class="btn-parse" id="btnParse">解析</button>
+    <div class="parse-actions">
+      <button class="btn-parse" id="btnParse">解析</button>
+      <button class="gear-btn" id="btnGear" title="设置" aria-label="设置" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 .1-1 7.6 7.6 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.7l-2-3.4a.5.5 0 0 0-.6-.2l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.4a.5.5 0 0 0 .1.7L4.5 11a7.6 7.6 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.7l2 3.4a.5.5 0 0 0 .6.2l2.5-1a7.3 7.3 0 0 0 1.7 1l.4 2.6a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.6a7.3 7.3 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.4a.5.5 0 0 0-.1-.7zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/></svg>
+        <span class="dot" id="cookieDot"></span>
+      </button>
+    </div>
   </div>
 
   <div class="notice" id="notice" role="status" aria-live="polite"></div>
