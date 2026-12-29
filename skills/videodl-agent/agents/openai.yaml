@@ -1,4 +1,4 @@
 interface:
   display_name: "Videodl Agent"
-  short_description: "Identify supported video platforms and fetch videos through an authenticated Agent API."
-  default_prompt: "Use $videodl-agent to identify this video link platform and fetch the video through the authenticated Videodl Agent API."
+  short_description: "Identify supported video platforms and return clickable download links through an authenticated Agent API."
+  default_prompt: "Use $videodl-agent to identify this video link platform and return its relay and direct download links through the authenticated Videodl Agent API."

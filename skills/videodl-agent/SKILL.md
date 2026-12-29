@@ -1,11 +1,13 @@
 ---
 name: videodl-agent
-description: Use a self-hosted Videodl Agent API to identify the platform of a video link or share text, check whether it is supported, and download a supported video through an authenticated server endpoint. Use when a user provides a Douyin, Kuaishou, Toutiao, Bilibili, WeChat Channels, or Xiaohongshu link and asks an agent to retrieve the video.
+description: Use a self-hosted Videodl Agent API to identify the platform of a video link or share text, check whether it is supported, and return clickable relay and direct download links for a supported video through an authenticated server endpoint. Use when a user provides a Douyin, Kuaishou, Toutiao, Bilibili, WeChat Channels, or Xiaohongshu link and asks an agent to retrieve the video.
 ---
 
 # Videodl Agent API
 
 Use the Videodl Agent API instead of parsing platform URLs yourself or calling platform CDNs directly.
+The Agent never downloads or forwards the video file. It only parses the link and returns clickable download
+links for the user.
 
 ## Connection settings
 
@@ -18,7 +20,7 @@ If either value is missing, ask the user for it. Never invent, guess, log, or ex
 
 Supported platform names are: 视频号, 抖音, 快手, 头条, B站, 小红书.
 
-## Step 1: Identify the platform and get the download target
+## Step 1: Identify the platform and get the download links
 
 Send the user's full link or share text as `url`:
 
@@ -45,92 +47,36 @@ curl -sS -X POST "$VIDEODL_API_BASE/api/agent/parse" \
 Interpret the JSON response:
 
 - `ok: true`, `supported: false`, `code: "unsupported_platform"`: tell the user `暂不支持该平台` and stop. Do not try to download it.
-- `ok: true`, `supported: true`, `downloadable: true`: the platform is supported and the video can be downloaded. Use `platformName`, `title`, `author`, and other returned metadata for the response, then continue to Step 2.
+- `ok: true`, `supported: true`, `downloadable: true`: the platform is supported and the video can be downloaded. Use `platformName`, `title`, `author`, and other returned metadata for the response, then return the two download links to the user.
 - `ok: true`, `supported: true`, `downloadable: false`, `code: "unsupported_content"`: the platform is recognized, but this item is not downloadable (for example, an image post or a restricted item). Report `error` or `reason` and stop.
 - `ok: false`: report `code` and `error` to the user. For `unauthorized`, ask for a valid API key and do not retry with guessed keys. For `ticket_invalid`, re-run Step 1. For `parse_failed`, report the platform parsing error and stop.
 
-The parse response contains `metadata`, `durationText`, `quality`, `downloadUrlPath`, `downloadFilename`,
-`downloadExpiresIn`, `downloadTicket`, `downloadTaskPath`, and `downloadTaskBody`. The filename already
-contains the platform, title, author, duration, quality and Bilibili page when available. Do not expose raw
-platform CDN URLs; the Agent API intentionally omits them.
+The parse response contains `metadata`, `durationText`, `quality`, `downloadFilename`,
+`downloadExpiresIn`, `downloadTicket`, `relayDownloadUrl`, `directDownloadUrl`, and `downloadLinksExpireAt`.
+The filename already contains the platform, title, author, duration, quality and Bilibili page when available.
+Do not expose raw platform CDN URLs; the Agent API intentionally omits them.
 
-## Step 2: Download the video
+The two URLs are short-lived bearer-capability links: possession of a link grants access to that single
+ticket for up to `downloadExpiresIn` seconds (normally one hour), so do not post them publicly or reuse
+them outside this conversation. They are meant to be opened in a browser or clicked directly, and do not
+require the API key.
 
-Prefer the background task flow. It avoids holding one long HTTP connection and lets the Agent poll while
-the server finishes downloading and retrying transient failures.
+- `relayDownloadUrl`: the server streams the video and concatenates multi-segment videos such as Bilibili.
+- `directDownloadUrl`: the browser follows a server-issued redirect to the CDN. For multi-segment videos
+  this falls back to the relay stream automatically. If the CDN blocks cross-origin requests or the
+  signature expires, tell the user to try `relayDownloadUrl` or re-parse.
 
-Create a task with the same Bearer key:
+Never download the file yourself, never fetch the links to relay the binary, and never forward the video
+to the user as an attachment. Do not pass a user-supplied upstream URL to either endpoint.
 
-```http
-POST {VIDEODL_API_BASE}/api/agent/download/task
-Authorization: Bearer {VIDEODL_API_KEY}
-Content-Type: application/json
+If a user clicks a link and gets a JSON error:
 
-{"ticket": "<downloadTicket>", "mode": "relay"}
-```
-
-The response contains `taskId` and `pollPath`. Poll with the Bearer key every 2–5 seconds until `status`
-is `ready` or `failed`. `progressBytes` shows how many bytes the server has downloaded so far.
-While waiting, report progress to the user every 30 seconds using the template below; do not spam a
-message on every poll:
-
-```http
-GET {VIDEODL_API_BASE}{pollPath}
-Authorization: Bearer {VIDEODL_API_KEY}
-```
-
-When `status` is `ready`, fetch the finished file from `fileUrlPath` with the same Bearer key:
-
-```http
-GET {VIDEODL_API_BASE}{fileUrlPath}
-Authorization: Bearer {VIDEODL_API_KEY}
-```
-
-Use `downloadFilename` from the ready response as the local filename. If a file transfer is interrupted,
-retry with a `Range` header from the number of bytes already saved:
-
-```http
-Range: bytes=<bytes-already-saved>-
-```
-
-The file endpoint supports `206 Partial Content` and `Accept-Ranges`. Do not claim success until the saved
-file size matches `sizeBytes`. Task files and metadata expire after `expiresAt` (normally one hour); if a
-task reports `task_not_found`, re-parse to get a fresh ticket.
-
-For compatibility, the synchronous authenticated download URL is also available:
-
-```text
-{VIDEODL_API_BASE}{downloadUrlPath}
-```
-
-Request it with the same Bearer key:
-
-```http
-GET {VIDEODL_API_BASE}{downloadUrlPath}
-Authorization: Bearer {VIDEODL_API_KEY}
-```
-
-Example with curl:
-
-```bash
-curl -sS -L "$VIDEODL_API_BASE$DOWNLOAD_URL_PATH" \
-  -H "Authorization: Bearer $VIDEODL_API_KEY" \
-  -o "$DOWNLOAD_FILENAME"
-```
-
-The successful response is binary `video/mp4` data; save it using `downloadFilename`. Agent downloads use
-the server relay mode only. Do not switch to `mode=redirect`, and do not pass a user-supplied upstream URL.
-
-If the download returns a JSON error:
-
-- `ticket_invalid` or `download_unavailable`: re-run Step 1 to get a fresh ticket and retry once.
-- `download_failed`: report that the upstream link failed and suggest retrying later.
-- `task_not_found`: re-run Step 1 to create a fresh task.
-- `task_not_ready`: continue polling; do not download the file endpoint yet.
+- `ticket_invalid`: re-run Step 1 to issue fresh links.
+- `download_unavailable` or `download_failed`: report that the upstream link failed; suggest trying
+  `relayDownloadUrl`, or re-parsing and trying again.
 - `invalid_request`: report the error and do not invent parameters.
-- `unauthorized`: stop and ask for a valid API key.
 
-Download tickets expire after `downloadExpiresIn` seconds (normally one hour). Re-parse when a ticket expires.
+Links expire after `downloadExpiresIn` seconds (normally one hour); re-parse to issue fresh links.
 
 ## Response guidance
 
@@ -149,7 +95,7 @@ Use these response templates consistently:
   暂不支持下载该内容：{reason}
   ```
 
-- Supported and downloading:
+- Supported and links ready:
 
   ```text
   已识别平台：{platformName}
@@ -157,37 +103,14 @@ Use these response templates consistently:
   作者：{author}
   时长：{durationText}
   清晰度：{quality}
-  下载任务已创建（{taskId}），正在下载。
-  ```
-
-- Progress report during polling (emit at most once every 30 seconds):
-
-  ```text
-  下载进行中：{platformName}《{title}》
-  已下载：{progressMB} MB / {totalMB} MB（{percent}%）
-  当前状态：{status}
-  ```
-
-  When total size is not available, omit the percentage and total MB.
-
-- Download complete:
-
-  ```text
-  下载完成：{platformName}
-  视频标题：{title}
-  作者：{author}
-  时长：{durationText}
-  清晰度：{quality}
   文件名：{downloadFilename}
-  文件大小：{sizeMB} MB
+  中转下载链接：{relayDownloadUrl}
+  直链下载链接：{directDownloadUrl}
+  链接有效期：约 {downloadExpiresIn} 秒，过期后请重新解析
   ```
 
-- Download failed:
+  Add one short line explaining that `中转下载链接` goes through the server and `直链下载链接` downloads
+  directly from the platform CDN; if the direct link fails, use the relay link.
 
-  ```text
-  下载失败：{platformName}
-  原因：{error}
-  ```
-
-Perform downloads through the authenticated Agent API rather than returning raw CDN addresses. Never claim a
-download succeeded until the saved file size matches `sizeBytes`.
+Never claim the video was downloaded, received, or delivered. The Agent only provides links; the user
+downloads the file by clicking them.

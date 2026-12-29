@@ -14,7 +14,7 @@
 - B站支持清晰度切换和分P；小红书优先选择 H.264 MP4，并在主地址失效时切换备用 CDN
 - 下载接口只接受服务端签发的临时凭证，拒绝客户端自行指定上游 URL
 - 上游地址和重定向限制为公网 HTTP(S)，拒绝 `file://` 和本地/内网目标
-- Agent API 使用 Bearer API Key 鉴权，提供标准化平台识别与下载入口
+- Agent API 使用 Bearer API Key 鉴权，提供标准化平台识别，并返回可点击的中转/直链下载链接
 
 ## 快速开始
 
@@ -129,25 +129,28 @@ Agent 客户端使用独立的环境变量 `VIDEODL_API_BASE` 和 `VIDEODL_API_K
 
 ## Agent API
 
-供 AI Agent 使用的独立接口，全部要求 `Authorization: Bearer <VIDEODL_AGENT_API_KEY>`：
+供 AI Agent 使用的独立接口，解析请求要求 `Authorization: Bearer <VIDEODL_AGENT_API_KEY>`：
 
 | 端点 | 说明 |
 |---|---|
-| `POST /api/agent/parse` | `{"url", "p"?}` → 平台识别、支持状态和受鉴权保护的下载入口 |
-| `GET /api/agent/download?ticket=&mode=relay&qn=` | 下载已解析的视频（仅 `relay` 中转模式） |
-| `POST /api/agent/download/task` | `{"ticket", "mode":"relay", "qn"?}` → 创建后台下载任务 |
-| `GET /api/agent/download/task/<taskId>` | 查询任务状态；完成后返回文件名、大小和文件入口 |
-| `GET /api/agent/download/task/<taskId>/file` | 获取已完成文件，支持 `Range` 断点续传 |
+| `POST /api/agent/parse` | `{"url", "p"?}` → 平台识别、支持状态、元数据和两个可点击下载链接 |
+| `GET /api/agent/download?ticket=&mode=relay\|redirect&qn=` | 用解析签发的临时凭证下载；用户点击链接即可，不需要 API Key |
 
 解析成功且内容可下载时，响应包含 `platform`、`platformName`、`title`、`author`、`downloadable`、
-`metadata`、`durationText`、`quality`、`downloadUrlPath`、`downloadFilename`、`downloadExpiresIn`、
-`downloadTicket` 和后台任务入口；Agent 不应直接获取平台 CDN 地址。
+`metadata`、`durationText`、`quality`、`downloadFilename`、`downloadExpiresIn`、`downloadTicket`、
+`relayDownloadUrl`、`directDownloadUrl` 和 `downloadLinksExpireAt`；Agent 不应直接获取平台 CDN 地址。
+同时保留相对路径兼容字段 `downloadUrlPath`（中转）和 `directDownloadUrlPath`（直链）。
 `downloadFilename` 包含平台、标题、作者、时长、清晰度及 B站分P等可用信息。
 未识别平台返回 `supported: false` 与 `code: "unsupported_platform"`；平台已识别但内容不支持时返回
 `code: "unsupported_content"`。鉴权失败返回 HTTP 401，密钥未配置返回 HTTP 503。
 
-后台任务会异步下载并自动重试瞬时失败；Agent 轮询到 `ready` 后再从文件接口取回视频。
-任务状态为 `queued`、`downloading`、`ready`、`failed`，完成任务及临时文件默认保留 1 小时。
+Agent 只负责解析并返回链接，不下载、转发或回传视频文件；用户自行点击链接下载，避免大文件无法通过聊天渠道发送。
+
+- `relayDownloadUrl`：服务器中转流式下载，B站多分段会自动按序拼接。
+- `directDownloadUrl`：浏览器按服务端签发的 302 直连 CDN；B站多分段会回退到中转下载。
+
+两个链接是绑定单个临时凭证的短期能力链接，默认 1 小时有效；持有链接即可下载该视频，因此不要公开转发。
+链接直接用于浏览器点击，不需要携带 API Key。若 CDN 跨域失败或签名过期，改用中转链接或重新解析。
 
 仓库中的 `skills/videodl-agent/SKILL.md` 可直接交给 Agent 学习如何使用该接口；运行环境需提供
 `VIDEODL_API_BASE` 与 `VIDEODL_API_KEY`，不要将真实部署地址或密钥写进仓库。
@@ -156,7 +159,8 @@ Agent 客户端使用独立的环境变量 `VIDEODL_API_BASE` 和 `VIDEODL_API_K
 
 - 不要把 Cookie 或 `SESSDATA` 提交到代码仓库或公开配置文件；建议使用专用测试账号。
 - 公开部署时建议通过 HTTPS 反向代理或 Cloudflare 暴露服务，并根据需要限制访问来源。
-- 中转模式会消耗服务器带宽；直连模式依赖 CDN 的跨域响应，失败时前端会自动回退中转。
+- 中转模式会消耗服务器带宽；直连模式依赖 CDN 的跨域响应，失败时网页端会自动回退中转。
+- Agent 只返回短期下载链接，不直接传输视频文件；大视频请由用户点击链接自行下载。
 - 小红书图文笔记暂不支持下载；需要登录的受限内容也可能无法解析。
 - 直链有时效，过期后重新解析即可；平台页面结构变化时，对应平台模块可能需要更新。
 - 页面解析后会探测文件大小并显示下载进度条；探测失败时下载仍可正常进行。
