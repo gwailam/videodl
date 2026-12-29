@@ -127,11 +127,17 @@ def _agent_metadata(mod, result):
     """提取 Agent 需要的统一视频元数据。"""
     quality = (result.get("qualityName") or result.get("definition")
                or result.get("codec") or "")
+    cover = str(result.get("cover") or "").strip()
+    if cover.startswith("http://"):
+        cover = "https://" + cover[len("http://"):]
+    if not cover.startswith("https://"):
+        cover = ""
     metadata = {
         "platform": result.get("platform") or mod.KEY,
         "platformName": result.get("platformName") or mod.NAME,
         "title": str(result.get("title") or ""),
         "author": str(result.get("author") or ""),
+        "cover": cover,
         "durationMs": int(result.get("durationMs") or 0),
         "durationText": fmt_duration(result.get("durationMs")),
         "quality": str(quality or ""),

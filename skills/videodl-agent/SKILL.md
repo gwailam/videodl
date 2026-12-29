@@ -51,10 +51,12 @@ Interpret the JSON response:
 - `ok: true`, `supported: true`, `downloadable: false`, `code: "unsupported_content"`: the platform is recognized, but this item is not downloadable (for example, an image post or a restricted item). Report `error` or `reason` and stop.
 - `ok: false`: report `code` and `error` to the user. For `unauthorized`, ask for a valid API key and do not retry with guessed keys. For `ticket_invalid`, re-run Step 1. For `parse_failed`, report the platform parsing error and stop.
 
-The parse response contains `metadata`, `durationText`, `quality`, `downloadFilename`,
+The parse response contains `metadata` (including `cover`), `durationText`, `quality`, `downloadFilename`,
 `downloadExpiresIn`, `downloadTicket`, `relayDownloadUrl`, `directDownloadUrl`, and `downloadLinksExpireAt`.
 The filename already contains the platform, title, author, duration, quality and Bilibili page when available.
 Do not expose raw platform CDN URLs; the Agent API intentionally omits them.
+`metadata.cover` is a display-only cover image URL. Render it only as the cover image in the output template;
+never treat it as a video download link.
 
 The two URLs are short-lived bearer-capability links: possession of a link grants access to that single
 ticket for up to `downloadExpiresIn` seconds (normally one hour), so do not post them publicly or reuse
@@ -80,37 +82,79 @@ Links expire after `downloadExpiresIn` seconds (normally one hour); re-parse to 
 
 ## Response guidance
 
+Output rules are mandatory:
+
+- Every user-facing reply must use exactly one template below.
+- Do not output the raw parse JSON, raw platform fields, internal URLs, API keys, or extra sections.
+- Keep headings, labels, field order, and Markdown link text exactly as shown.
+- Fill every placeholder from the parse response. If an optional field is empty, omit that whole line instead
+  of writing `null`, `undefined`, `未知`, or inventing a value.
+- For a downloadable video, always include the cover image line when `metadata.cover` is non-empty, followed
+  by the fixed metadata block and the two clickable download links.
+- When `metadata.cover` is empty, omit the entire `![视频封面](...)` line; do not leave a broken image link.
+- Do not paraphrase the template or merge fields into prose.
+
 Use these response templates consistently:
 
 - Unsupported platform:
 
   ```text
-  暂不支持该平台。目前支持：视频号、抖音、快手、头条、B站、小红书。
+  ## 暂不支持该平台
+
+  目前支持：视频号、抖音、快手、头条、B站、小红书。
   ```
 
 - Supported but content is not downloadable:
 
   ```text
-  已识别平台：{platformName}
-  暂不支持下载该内容：{reason}
+  ## 暂不支持下载该内容
+
+  ![视频封面]({metadata.cover})
+
+  - 平台：{platformName}
+  - 标题：{title}
+  - 作者：{author}
+  - 原因：{error}
   ```
 
 - Supported and links ready:
 
-  ```text
-  已识别平台：{platformName}
-  视频标题：{title}
-  作者：{author}
-  时长：{durationText}
-  清晰度：{quality}
-  文件名：{downloadFilename}
-  中转下载链接：{relayDownloadUrl}
-  直链下载链接：{directDownloadUrl}
-  链接有效期：约 {downloadExpiresIn} 秒，过期后请重新解析
+  ```markdown
+  ## {title}
+
+  ![视频封面]({metadata.cover})
+
+  - 平台：{platformName}
+  - 作者：{author}
+  - 时长：{durationText}
+  - 清晰度：{quality}
+  - 文件名：{downloadFilename}
+
+  ### 下载链接
+
+  - [服务器中转下载]({relayDownloadUrl})（推荐，稳定，B站多分段会自动拼接）
+  - [CDN 直链下载]({directDownloadUrl})（速度快；若失败请改用中转链接）
+
+  链接有效期约 {downloadExpiresIn} 秒，过期后请重新解析。
   ```
 
-  Add one short line explaining that `中转下载链接` goes through the server and `直链下载链接` downloads
-  directly from the platform CDN; if the direct link fails, use the relay link.
+  The two bullets must keep the labels `服务器中转下载` and `CDN 直链下载`. Do not add another explanatory
+  paragraph after the template.
+
+- API error or parse failure:
+
+  ```text
+  ## 解析失败
+
+  - 错误代码：{code}
+  - 原因：{error}
+  ```
+
+  For `unauthorized`, use `## 需要有效的 API Key` and explain that the user must provide a valid API key;
+  do not retry with a guessed key.
+
+Never claim the video was downloaded, received, or delivered. The Agent only provides links; the user
+downloads the file by clicking them.
 
 Never claim the video was downloaded, received, or delivered. The Agent only provides links; the user
 downloads the file by clicking them.
