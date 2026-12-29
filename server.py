@@ -149,36 +149,9 @@ def _agent_metadata(mod, result):
 
 
 def build_agent_filename(metadata, mod_key, qn=None, quality_names=None):
-    """生成包含平台、标题、作者、时长、清晰度/分P等信息的文件名。"""
-    platform = sanitize_filename(metadata.get("platformName"), mod_key)
+    """仅用视频标题生成文件名,不拼接平台、作者、时长、清晰度或分P。"""
     title = sanitize_filename(metadata.get("title"), "%s_video" % mod_key)
-    author = sanitize_filename(metadata.get("author"), "")
-    duration = metadata.get("durationText") or ""
-    quality = metadata.get("quality") or ""
-    if mod_key == "bilibili":
-        names = quality_names or {}
-        if qn in names:
-            quality = names[qn]
-        page = int(metadata.get("page") or 1)
-        page_count = int(metadata.get("pageCount") or 1)
-        page_text = "P%02d" % page if page_count > 1 else ""
-    else:
-        page_text = ""
-    parts = [
-        _truncate_utf8(platform, 40),
-        _truncate_utf8(title, 120),
-        _truncate_utf8(author, 40),
-        _truncate_utf8(duration, 24),
-        _truncate_utf8(page_text, 16),
-        _truncate_utf8(quality, 32),
-    ]
-    name = "_".join(p for p in parts if p)
-    if len(name.encode("utf-8")) > 220:
-        excess = len(name.encode("utf-8")) - 220
-        max_title_bytes = max(24, len(parts[1].encode("utf-8")) - excess)
-        parts[1] = _truncate_utf8(parts[1], max_title_bytes)
-        name = "_".join(p for p in parts if p)
-    return _truncate_utf8(name, 220) + ".mp4"
+    return _truncate_utf8(title, 120) + ".mp4"
 
 
 def _ticket_params(mod, result, opts):
@@ -490,6 +463,7 @@ class Handler(BaseHTTPRequestHandler):
             result["supported"] = True
             metadata = _agent_metadata(mod, result)
             result["metadata"] = metadata
+            result["cover"] = metadata["cover"]
             result["durationText"] = metadata["durationText"]
             result["quality"] = metadata["quality"]
             if result.get("isVideo") and ticket:

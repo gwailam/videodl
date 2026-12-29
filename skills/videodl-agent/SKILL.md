@@ -53,7 +53,8 @@ Interpret the JSON response:
 
 The parse response contains `metadata` (including `cover`), `durationText`, `quality`, `downloadFilename`,
 `downloadExpiresIn`, `downloadTicket`, `relayDownloadUrl`, `directDownloadUrl`, and `downloadLinksExpireAt`.
-The filename already contains the platform, title, author, duration, quality and Bilibili page when available.
+`downloadFilename` is simply the video title plus `.mp4`; it does not include the platform, author, duration,
+quality, or Bilibili page.
 Do not expose raw platform CDN URLs; the Agent API intentionally omits them.
 `metadata.cover` is a display-only cover image URL. Render it only as the cover image in the output template;
 never treat it as a video download link.
@@ -89,9 +90,9 @@ Output rules are mandatory:
 - Keep headings, labels, field order, and Markdown link text exactly as shown.
 - Fill every placeholder from the parse response. If an optional field is empty, omit that whole line instead
   of writing `null`, `undefined`, `未知`, or inventing a value.
-- For a downloadable video, always include the cover image line when `metadata.cover` is non-empty, followed
-  by the fixed metadata block and the two clickable download links.
-- When `metadata.cover` is empty, omit the entire `![视频封面](...)` line; do not leave a broken image link.
+- For a downloadable video, put the cover image and all parsed metadata inside one `### 视频信息` block.
+  When `metadata.cover` is non-empty, include the cover image inside that same block before the metadata lines.
+- When `metadata.cover` is empty, omit only the cover image line inside `### 视频信息`; keep the metadata block.
 - Do not paraphrase the template or merge fields into prose.
 
 Use these response templates consistently:
@@ -109,10 +110,12 @@ Use these response templates consistently:
   ```text
   ## 暂不支持下载该内容
 
+  ### 视频信息
+
   ![视频封面]({metadata.cover})
 
-  - 平台：{platformName}
   - 标题：{title}
+  - 平台：{platformName}
   - 作者：{author}
   - 原因：{error}
   ```
@@ -120,10 +123,13 @@ Use these response templates consistently:
 - Supported and links ready:
 
   ```markdown
-  ## {title}
+  ## 解析成功
+
+  ### 视频信息
 
   ![视频封面]({metadata.cover})
 
+  - 标题：{title}
   - 平台：{platformName}
   - 作者：{author}
   - 时长：{durationText}

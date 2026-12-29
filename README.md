@@ -140,8 +140,10 @@ Agent 客户端使用独立的环境变量 `VIDEODL_API_BASE` 和 `VIDEODL_API_K
 `metadata`、`durationText`、`quality`、`downloadFilename`、`downloadExpiresIn`、`downloadTicket`、
 `relayDownloadUrl`、`directDownloadUrl` 和 `downloadLinksExpireAt`；Agent 不应直接获取平台 CDN 地址。
 同时保留相对路径兼容字段 `downloadUrlPath`（中转）和 `directDownloadUrlPath`（直链）。
-`downloadFilename` 包含平台、标题、作者、时长、清晰度及 B站分P等可用信息。
-`metadata.cover` 是用于展示的公网 HTTPS 封面图地址；封面仅用于输出模板中的图片展示，不作为下载入口。
+`downloadFilename` 只使用视频标题加 `.mp4`，不拼接平台、作者、时长、清晰度或 B站分P。
+`metadata.cover` 是用于展示的公网 HTTPS 封面图地址；封面仅用于输出模板中的图片展示，不作为下载入口，
+并与标题、平台、作者、时长、清晰度等信息一起放在同一个“视频信息”区块。
+Agent 解析响应同时保留顶层 `cover` 字段，便于下游直接读取封面。
 未识别平台返回 `supported: false` 与 `code: "unsupported_platform"`；平台已识别但内容不支持时返回
 `code: "unsupported_content"`。鉴权失败返回 HTTP 401，密钥未配置返回 HTTP 503。
 
@@ -155,8 +157,8 @@ Agent 只负责解析并返回链接，不下载、转发或回传视频文件�
 
 仓库中的 `skills/videodl-agent/SKILL.md` 可直接交给 Agent 学习如何使用该接口；运行环境需提供
 `VIDEODL_API_BASE` 与 `VIDEODL_API_KEY`，不要将真实部署地址或密钥写进仓库。
-Skill 规定了固定字段顺序的 Markdown 输出模板：可下载结果包含封面图、平台、标题、作者、时长、清晰度、
-文件名、中转下载链接和直链下载链接；不支持或解析失败也有对应的固定模板。
+Skill 规定了固定字段顺序的 Markdown 输出模板：可下载结果在同一个“视频信息”区块中包含封面图、标题、
+平台、作者、时长、清晰度、文件名，随后给出中转下载链接和直链下载链接；不支持或解析失败也有对应的固定模板。
 
 ## 安全与使用提示
 
